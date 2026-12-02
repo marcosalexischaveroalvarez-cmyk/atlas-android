@@ -143,7 +143,15 @@ class AtlasAccessibilityService : AccessibilityService() {
                 when (action.tipo) {
                     "terminar" -> {
                         hideCurtain()
-                        say(action.decir.ifBlank { if (action.exito == true) "Listo, señor." else "No pude, señor." })
+                        val dicho = action.decir.ifBlank { if (action.exito == true) "Listo, señor." else "No pude, señor." }
+                        say(dicho)
+                        if (FollowUp.isQuestion(dicho)) {
+                            cancelNotifs()
+                            AtlasState.agentStatus.value = null
+                            AtlasState.phase.value = Phase.IDLE
+                            val ctx = applicationContext
+                            scope.launch { FollowUp.listen(ctx, dicho) }
+                        }
                         return
                     }
                     "confirmar" -> {
@@ -336,7 +344,20 @@ class AtlasAccessibilityService : AccessibilityService() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_CONFIRM, n)
         AtlasState.add(Line(false, question, note = "Esperando su permiso"))
         Speaker.say(this, question)
+        // También se puede contestar de viva voz ("sí", "dale", "no"), sin tocar la notificación.
+        val voice = scope.launch {
+            repeat(2) {
+                if (d.isCompleted) return@launch
+                val heard = FollowUp.hear(this@AtlasAccessibilityService) ?: return@repeat
+                when (FollowUp.yesNo(heard)) {
+                    true -> { AtlasState.add(Line(true, heard)); d.complete(true); return@launch }
+                    false -> { AtlasState.add(Line(true, heard)); d.complete(false); return@launch }
+                    null -> if (it == 0) Speaker.say(this@AtlasAccessibilityService, "¿Sí o no, señor?")
+                }
+            }
+        }
         val answer = withTimeoutOrNull(90_000) { d.await() } ?: false
+        voice.cancel()
         getSystemService(NotificationManager::class.java).cancel(NOTIF_CONFIRM)
         pendingConfirm = null
         return answer

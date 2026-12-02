@@ -55,6 +55,8 @@ private val Tq = Color(0xFF34E0CF)
 private val Coral = Color(0xFFFF6B4F)
 
 class MainActivity : ComponentActivity() {
+    companion object { const val EXTRA_AFTER = "mx.atlas.app.AFTER" }
+
     private lateinit var listener: Listener
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +67,7 @@ class MainActivity : ComponentActivity() {
         if (AtlasState.lines.value.isEmpty()) AtlasState.add(Line(false, saludo()))
         Reminders.schedule(this)
         lifecycleScope.launch { runCatching { Reminders.sync(this@MainActivity) } }
-        if (intent?.action == Intent.ACTION_ASSIST) window.decorView.post { mic() }
+        if (intent?.action == Intent.ACTION_ASSIST) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); window.decorView.post { mic() } }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Tq, background = Bg, surface = Panel, onSurface = Ink)) {
                 AtlasScreen(
@@ -95,6 +97,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val partial = mutableStateOf("")
+    private var pendingAfter = ""
 
     private fun mic() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -113,12 +116,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(text: String) {
-        lifecycleScope.launch { Brain.handle(this@MainActivity, text, this@MainActivity) }
+        val after = pendingAfter
+        pendingAfter = ""
+        lifecycleScope.launch { Brain.handle(this@MainActivity, text, this@MainActivity, after) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_ASSIST) mic()
+        if (intent.action == Intent.ACTION_ASSIST) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); mic() }
     }
 
     @Deprecated("Deprecated in Java")

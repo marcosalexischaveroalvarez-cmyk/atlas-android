@@ -128,8 +128,9 @@ object Api {
         }
     }
 
-    suspend fun chat(message: String): ChatReply = withContext(Dispatchers.IO) {
-        val (_, b) = post("atlas-chat", JSONObject().put("message", message).put("mode", Prefs.mode).put("context", Replies.context()))
+    suspend fun chat(message: String, extra: String = ""): ChatReply = withContext(Dispatchers.IO) {
+        val context = listOf(extra, Replies.context()).filter { it.isNotBlank() }.joinToString("\n")
+        val (_, b) = post("atlas-chat", JSONObject().put("message", message).put("mode", Prefs.mode).put("context", context))
         val j = JSONObject(String(b))
         ChatReply(
             reply = j.optString("reply", "Listo, señor."),
