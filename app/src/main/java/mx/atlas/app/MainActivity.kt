@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
         if (AtlasState.lines.value.isEmpty()) AtlasState.add(Line(false, saludo()))
         Reminders.schedule(this)
         lifecycleScope.launch { runCatching { Reminders.sync(this@MainActivity) } }
+        if (intent?.action == Intent.ACTION_ASSIST) window.decorView.post { mic() }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Tq, background = Bg, surface = Panel, onSurface = Ink)) {
                 AtlasScreen(
@@ -112,43 +113,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(text: String) {
-        val t = text.trim()
-        if (t.isEmpty()) return
-        AtlasState.add(Line(true, t))
-        lifecycleScope.launch {
-            AtlasState.phase.value = Phase.THINKING
-            try {
-                val r = Api.chat(t)
-                AtlasState.add(Line(false, r.reply, note = r.model?.let { modelName(it) }))
-                if (r.rulesChanged) launch { runCatching { Rules.refresh() } }
-                when (r.ambient) {
-                    "on" -> startAmbient()
-                    "off" -> AmbientService.stop(this@MainActivity)
-                }
-                Speaker.say(this@MainActivity, r.reply)
-                r.phoneGoal?.let { goal ->
-                    val svc = AtlasAccessibilityService.instance
-                    if (svc == null || !AtlasAccessibilityService.isEnabled(this@MainActivity)) {
-                        val msg = "Para usar su pantalla necesito el permiso de accesibilidad. Toque el aviso de arriba y actívelo."
-                        AtlasState.add(Line(false, msg)); Speaker.say(this@MainActivity, msg)
-                    } else {
-                        svc.runGoal(goal)
-                        moveTaskToBack(true)
-                    }
-                }
-            } catch (e: Exception) {
-                AtlasState.add(Line(false, "Se me cruzaron los cables: ${e.message}", note = "Error"))
-            } finally {
-                if (AtlasState.phase.value == Phase.THINKING) AtlasState.phase.value = Phase.IDLE
-            }
-        }
+        lifecycleScope.launch { Brain.handle(this@MainActivity, text, this@MainActivity) }
     }
 
-    private fun modelName(m: String) = when {
-        m.contains("haiku") -> "Claude Haiku 5.5 · rápido"
-        m.contains("opus") -> "Claude Opus 5.5 · profundo"
-        m.contains("sonnet") -> "Claude Sonnet 5.5 · normal"
-        else -> m
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_ASSIST) mic()
     }
 
     @Deprecated("Deprecated in Java")
@@ -451,6 +421,16 @@ class MainActivity : ComponentActivity() {
                     }) { Icon(Icons.Default.Close, "Quitar regla", tint = Mute) }
                 }
             }
+            Text("Activar por voz", color = Ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Con el modo escucha prendido diga \"Oye Atlas\" o \"Atlas\" y su orden. Para abrirlo con el botón lateral, elija Atlas como asistente digital.",
+                color = Mute, fontSize = 13.sp,
+            )
+            OutlinedButton(
+                onClick = { ctx.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Elegir Atlas como asistente", color = Ink) }
+
             OutlinedButton(onClick = { Rules.openListenerSettings(ctx) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Permiso para leer notificaciones", color = Ink)
             }

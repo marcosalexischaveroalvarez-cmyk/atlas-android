@@ -47,6 +47,7 @@ class AmbientService : Service() {
     private var lastFlush = 0L
     private var running = false
     private var held = false
+    private var awaitingUntil = 0L
 
     companion object {
         const val ACTION_STOP = "mx.atlas.app.AMBIENT_STOP"
@@ -80,6 +81,7 @@ class AmbientService : Service() {
             stopSelf(); return START_NOT_STICKY
         }
         instance = this
+        Speaker.init(applicationContext)
         running = true
         active.value = true
         Prefs.ambientOn = true
@@ -135,8 +137,8 @@ class AmbientService : Service() {
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onResults(results: Bundle?) {
-                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    ?.takeIf { it.isNotBlank() }?.let { append(it) }
+                val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
+                if (heard != null && !wakeWord(heard)) append(heard)
                 next(r, 150)
             }
             override fun onError(error: Int) {
@@ -162,6 +164,29 @@ class AmbientService : Service() {
         runCatching { r.destroy() }
         if (sr === r) sr = null
         if (running) main.postDelayed({ listenLoop() }, delay)
+    }
+
+    /**
+     * "Oye Atlas, …" o "Atlas, …" al inicio de una frase es una orden. Si solo dijo "Atlas",
+     * la siguiente frase (en 12 s) es la orden.
+     */
+    private fun wakeWord(text: String): Boolean {
+        val n = Rules.norm(text).trim()
+        val awaiting = System.currentTimeMillis() < awaitingUntil
+        val m = Regex("^(?:oye |hey |ey |oiga |ok |okay )?atlas\\b[ ,.:!?]*(.*)$").find(n)
+        val command = when {
+            m != null -> text.trim().takeLast(m.groupValues[1].length).trim()
+            awaiting -> text.trim()
+            else -> return false
+        }
+        awaitingUntil = 0L
+        if (command.length < 3) {
+            awaitingUntil = System.currentTimeMillis() + 12_000
+            scope.launch { Speaker.say(this@AmbientService, "¿Diga, señor?") }
+            return true
+        }
+        scope.launch { Brain.handle(this@AmbientService, command) }
+        return true
     }
 
     private fun append(text: String) {
