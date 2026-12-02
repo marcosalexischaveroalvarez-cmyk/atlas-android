@@ -117,6 +117,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val r = Api.chat(t)
                 AtlasState.add(Line(false, r.reply, note = r.model?.let { modelName(it) }))
+                if (r.rulesChanged) launch { runCatching { Rules.refresh() } }
                 Speaker.say(this@MainActivity, r.reply)
                 r.phoneGoal?.let { goal ->
                     val svc = AtlasAccessibilityService.instance
@@ -152,6 +153,7 @@ class MainActivity : ComponentActivity() {
         var input by remember { mutableStateOf("") }
         var showSettings by remember { mutableStateOf(Prefs.token.isBlank()) }
         var a11y by remember { mutableStateOf(AtlasAccessibilityService.isEnabled(ctx)) }
+        var notifAccess by remember { mutableStateOf(Rules.listenerEnabled(ctx)) }
         val listState = rememberLazyListState()
 
         val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -160,11 +162,15 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        LaunchedEffect(Unit) { if (Prefs.token.isNotBlank()) runCatching { Rules.refresh() } }
         LaunchedEffect(lines.size) { if (lines.isNotEmpty()) listState.animateScrollToItem(lines.size - 1) }
         // Re-check accessibility when returning to the app
         DisposableEffect(Unit) {
             val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-                if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) a11y = AtlasAccessibilityService.isEnabled(ctx)
+                if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    a11y = AtlasAccessibilityService.isEnabled(ctx)
+                    notifAccess = Rules.listenerEnabled(ctx)
+                }
             }
             lifecycle.addObserver(obs)
             onDispose { lifecycle.removeObserver(obs) }
@@ -186,6 +192,10 @@ class MainActivity : ComponentActivity() {
                 "Atlas aún no puede usar su pantalla",
                 "Actívelo en Accesibilidad → Atlas · usar la pantalla",
             ) { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            if (!notifAccess) Banner(
+                "Atlas aún no puede avisarle de notificaciones",
+                "Actívelo en Acceso a notificaciones → Atlas",
+            ) { Rules.openListenerSettings(ctx) }
             if (Prefs.token.isBlank()) Banner("Falta conectar con Supabase", "Ponga su token de Atlas en Ajustes") { showSettings = true }
 
             // Orb + estado
@@ -298,6 +308,11 @@ class MainActivity : ComponentActivity() {
         var voice by remember { mutableStateOf(Prefs.voice) }
         var voices by remember { mutableStateOf<List<Voice>>(emptyList()) }
         var voiceMsg by remember { mutableStateOf<String?>(null) }
+        var rules by remember { mutableStateOf(Rules.cached()) }
+        var rulesMsg by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            if (Prefs.token.isNotBlank()) runCatching { rules = Rules.refresh() }.onFailure { rulesMsg = it.message }
+        }
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("Ajustes", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -341,6 +356,36 @@ class MainActivity : ComponentActivity() {
                     Text(v.name.substringAfter('-').substringAfter('-'), color = Ink, modifier = Modifier.weight(1f))
                     Text(v.name.take(5) + " · " + v.tier, color = Mute, fontSize = 12.sp)
                 }
+            }
+
+            Text("Avisos importantes", color = Ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Atlas solo le avisa de las notificaciones que cumplan estas reglas. Para agregar una, dígale por ejemplo: \"avísame cuando me escriba mi mamá\".",
+                color = Mute, fontSize = 13.sp,
+            )
+            rulesMsg?.let { Text(it, color = Coral, fontSize = 13.sp) }
+            if (rules.isEmpty()) Text("Sin reglas todavía.", color = Mute, fontSize = 13.sp)
+            rules.forEach { r ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, Line_, RoundedCornerShape(12.dp))
+                        .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r.nombre, color = Ink, fontSize = 15.sp)
+                        val detalle = listOfNotNull(
+                            r.apps.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                            r.palabras.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "con: "),
+                        ).joinToString(" · ")
+                        if (detalle.isNotBlank()) Text(detalle, color = Mute, fontSize = 12.sp)
+                    }
+                    IconButton(onClick = {
+                        scope.launch { runCatching { rules = Rules.delete(r) }.onFailure { rulesMsg = it.message } }
+                    }) { Icon(Icons.Default.Close, "Quitar regla", tint = Mute) }
+                }
+            }
+            OutlinedButton(onClick = { Rules.openListenerSettings(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Permiso para leer notificaciones", color = Ink)
             }
 
             Button(

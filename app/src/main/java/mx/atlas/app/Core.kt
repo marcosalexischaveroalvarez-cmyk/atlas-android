@@ -28,11 +28,15 @@ class AtlasApp : Application() {
         nm.createNotificationChannel(
             NotificationChannel(CH_CONFIRM, "Confirmaciones de Atlas", NotificationManager.IMPORTANCE_HIGH)
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_ALERT, "Avisos importantes de Atlas", NotificationManager.IMPORTANCE_HIGH)
+        )
     }
 
     companion object {
         const val CH_AGENT = "agent"
         const val CH_CONFIRM = "confirm"
+        const val CH_ALERT = "alert"
     }
 }
 
@@ -63,6 +67,9 @@ object Prefs {
     var mode: String
         get() = sp.getString("mode", "auto") ?: "auto"
         set(v) = sp.edit().putString("mode", v).apply()
+    var rulesJson: String
+        get() = sp.getString("rules", "[]") ?: "[]"
+        set(v) = sp.edit().putString("rules", v).apply()
     var muted: Boolean
         get() = sp.getBoolean("muted", false)
         set(v) = sp.edit().putBoolean("muted", v).apply()
@@ -70,7 +77,7 @@ object Prefs {
 
 class AtlasError(message: String, val code: Int = 0) : IOException(message)
 
-data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?)
+data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false)
 data class PhoneAction(
     val tipo: String,
     val id: Int?,
@@ -122,7 +129,19 @@ object Api {
             reply = j.optString("reply", "Listo, señor."),
             phoneGoal = j.optString("phone_goal").takeIf { it.isNotBlank() && it != "null" },
             model = j.optString("model").ifBlank { null },
+            rulesChanged = j.optBoolean("rules_changed", false),
         )
+    }
+
+    suspend fun rules(): List<AlertRule> = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-chat", JSONObject().put("op", "rules"), 20_000)
+        val arr = JSONObject(String(b)).optJSONArray("rules") ?: JSONArray()
+        (0 until arr.length()).map { AlertRule.from(arr.getJSONObject(it)) }
+    }
+
+    suspend fun deleteRule(id: String) = withContext(Dispatchers.IO) {
+        post("atlas-chat", JSONObject().put("op", "rule_delete").put("id", id), 20_000)
+        Unit
     }
 
     suspend fun phone(goal: String, screen: String, app: String, steps: JSONArray, escalate: Boolean, apps: List<String>?): Pair<PhoneAction, String?> =
