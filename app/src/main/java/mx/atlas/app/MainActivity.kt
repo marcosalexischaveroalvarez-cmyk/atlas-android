@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saludo(): String {
-        val h = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("America/Cancun")).get(java.util.Calendar.HOUR_OF_DAY)
+        val h = java.util.Calendar.getInstance(java.util.TimeZone.getDefault()).get(java.util.Calendar.HOUR_OF_DAY)
         return when {
             h < 6 -> "¿Desvelado otra vez, señor? Aquí estoy."
             h < 12 -> "Buenos días, señor. ¿Qué arreglamos hoy?"
