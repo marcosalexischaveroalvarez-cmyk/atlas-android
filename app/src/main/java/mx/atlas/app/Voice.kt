@@ -14,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -59,11 +60,15 @@ object Speaker {
         if (text.isBlank() || Prefs.muted) return
         lock.withLock {
             AtlasState.phase.value = Phase.SPEAKING
+            // La voz debe oírse: quitar el silencio de los bips y cerrar el canal de llamada de los audífonos.
+            AmbientService.instance?.unmuteNow()
+            Headset.pause(ctx)
             try {
                 val ok = runCatching { playCloud(ctx, text) }.onFailure { lastError = it.message }.isSuccess
-                if (!ok) playLocal(text)
+                if (!ok) playLocal(ctx, text)
             } finally {
                 if (AtlasState.phase.value == Phase.SPEAKING) AtlasState.phase.value = Phase.IDLE
+                Headset.resume(ctx)
             }
         }
     }
@@ -92,9 +97,17 @@ object Speaker {
         }
     }
 
-    private suspend fun playLocal(text: String) {
+    private suspend fun playLocal(ctx: Context, text: String) {
+        if (tts == null) init(ctx)
+        // La voz de Android tarda en arrancar la primera vez: esperar hasta 3 s en vez de quedarse callado.
+        var waited = 0
+        while (!ttsReady && waited < 3000) { delay(100); waited += 100 }
         val t = tts ?: return
-        if (!ttsReady) return
+        if (!ttsReady) { lastError = "La voz de Android no está lista"; return }
+        t.setAudioAttributes(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        )
         val done = CompletableDeferred<Unit>()
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}

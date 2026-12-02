@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -55,6 +56,35 @@ class AmbientService : Service() {
     private var waitingSince = 0L
     private var warned = false
     private var btHeld = false
+    private var muted = false
+    private val unmute = Runnable { setMuted(false) }
+
+    /**
+     * El reconocedor de Android hace "bip" cada vez que empieza y termina. Se silencia el canal de
+     * medios solo un instante alrededor de cada reinicio, y nunca si el señor está oyendo música.
+     */
+    private fun quiet(ms: Long) {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        if (AtlasState.phase.value == Phase.SPEAKING) return
+        if (!muted && am.isMusicActive) return
+        setMuted(true)
+        main.removeCallbacks(unmute)
+        main.postDelayed(unmute, ms)
+    }
+
+    /** Atlas va a hablar: devolver el volumen ya. */
+    fun unmuteNow() { main.removeCallbacks(unmute); setMuted(false) }
+
+    private fun setMuted(on: Boolean) {
+        if (muted == on) return
+        val am = getSystemService(AudioManager::class.java) ?: return
+        val dir = if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+        runCatching {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
+        }
+        muted = on
+    }
 
     /** Usa el micrófono de los audífonos si están conectados; lo suelta si se desconectan. */
     private fun syncHeadset() {
@@ -149,27 +179,35 @@ class AmbientService : Service() {
         if (System.currentTimeMillis() - lastFlush > FLUSH_MS || buffer.length > FLUSH_CHARS) flush()
 
         val onDevice = useOnDevice && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+        // En el teléfono (Android 13+) una sola sesión larga por segmentos: casi sin reinicios ni bips.
+        val segmented = onDevice
         val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
         sr = r
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) { quiet(700) }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onSegmentResults(segmentResults: Bundle) { got(segmentResults) }
+            override fun onEndOfSegmentedSession() { next(r, 150) }
             override fun onResults(results: Bundle?) {
+                got(results)
+                next(r, 150)
+            }
+            private fun got(results: Bundle?) {
                 val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
                 errorStreak = 0
-                if (heard != null) {
+                // Mientras Atlas habla, no transcribirse a sí mismo.
+                if (heard != null && AtlasState.phase.value != Phase.SPEAKING) {
                     heardCount++
                     if (!wakeWord(heard)) append(heard)
                     val hora = SimpleDateFormat("HH:mm", Locale("es", "MX")).format(Date())
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIF_ID, notification("Escuchando${if (btHeld) " por audífonos" else ""} · $heardCount frases (última $hora)${if (onDevice) "" else " · en línea"}"))
                 }
-                next(r, 150)
             }
             override fun onError(error: Int) {
                 // 6 = silencio, 7 = no entendió: normales. Lo demás cuenta como falla.
@@ -197,12 +235,17 @@ class AmbientService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, if (segmented) 10 * 60_000L else 15000L)
+            if (segmented && Build.VERSION.SDK_INT >= 33) {
+                putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS)
+            }
         }
+        quiet(2000)
         runCatching { r.startListening(i) }.onFailure { next(r, 3000) }
     }
 
     private fun next(r: SpeechRecognizer, delay: Long) {
+        quiet(delay + 1500)
         runCatching { r.destroy() }
         if (sr === r) sr = null
         if (running) main.postDelayed({ listenLoop() }, delay)
@@ -267,6 +310,7 @@ class AmbientService : Service() {
     }
 
     private fun shutdown(msg: String) {
+        main.removeCallbacks(unmute); setMuted(false)
         if (btHeld) { Headset.release(this); btHeld = false }
         if (running) flush()
         running = false
@@ -282,6 +326,7 @@ class AmbientService : Service() {
 
     override fun onDestroy() {
         instance = null
+        setMuted(false)
         active.value = false
         main.removeCallbacksAndMessages(null)
         runCatching { sr?.destroy() }

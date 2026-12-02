@@ -47,12 +47,38 @@ object Headset {
         return ok
     }
 
-    /** Regresa la grabación al teléfono cuando ya nadie escucha por los audífonos. */
+    @Volatile private var paused = false
+
+    /**
+     * Mientras el canal de llamada está abierto, muchos audífonos apagan el audio normal, y la voz de
+     * Atlas no se oiría. Se cierra un momento mientras Atlas habla y se vuelve a abrir después.
+     */
     @Synchronized
-    fun release(ctx: Context) {
-        if (holders == 0) return
-        holders--
-        if (holders > 0) return
+    fun pause(ctx: Context) {
+        if (holders == 0 || paused) return
+        paused = true
+        clear(ctx)
+    }
+
+    @Synchronized
+    fun resume(ctx: Context) {
+        if (!paused) return
+        paused = false
+        if (holders == 0 || !connected(ctx)) return
+        val a = am(ctx) ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 31) {
+                a.availableCommunicationDevices.firstOrNull { it.type in bluetoothTypes }?.let { a.setCommunicationDevice(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                a.startBluetoothSco()
+                @Suppress("DEPRECATION")
+                a.isBluetoothScoOn = true
+            }
+        }
+    }
+
+    private fun clear(ctx: Context) {
         val a = am(ctx) ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) a.clearCommunicationDevice()
@@ -63,5 +89,15 @@ object Headset {
                 a.stopBluetoothSco()
             }
         }
+    }
+
+    /** Regresa la grabación al teléfono cuando ya nadie escucha por los audífonos. */
+    @Synchronized
+    fun release(ctx: Context) {
+        if (holders == 0) return
+        holders--
+        if (holders > 0) return
+        paused = false
+        clear(ctx)
     }
 }
