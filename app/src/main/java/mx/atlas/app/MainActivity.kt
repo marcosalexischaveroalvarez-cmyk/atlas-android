@@ -154,6 +154,7 @@ class MainActivity : ComponentActivity() {
         var showSettings by remember { mutableStateOf(Prefs.token.isBlank()) }
         var a11y by remember { mutableStateOf(AtlasAccessibilityService.isEnabled(ctx)) }
         var notifAccess by remember { mutableStateOf(Rules.listenerEnabled(ctx)) }
+        var updateUrl by remember { mutableStateOf<String?>(null) }
         val listState = rememberLazyListState()
 
         val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -162,7 +163,14 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        LaunchedEffect(Unit) { if (Prefs.token.isNotBlank()) runCatching { Rules.refresh() } }
+        LaunchedEffect(Unit) {
+            if (Prefs.token.isNotBlank()) {
+                runCatching { Rules.refresh() }
+                runCatching { Api.checkUpdate() }.getOrNull()?.let { (vc, _, url) ->
+                    if (vc > BuildConfig.VERSION_CODE && url != null) updateUrl = url
+                }
+            }
+        }
         LaunchedEffect(lines.size) { if (lines.isNotEmpty()) listState.animateScrollToItem(lines.size - 1) }
         // Re-check accessibility when returning to the app
         DisposableEffect(Unit) {
@@ -188,6 +196,11 @@ class MainActivity : ComponentActivity() {
                 IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "Ajustes", tint = Mute) }
             }
 
+            updateUrl?.let { url ->
+                Banner("Hay una versión nueva de Atlas", "Tóquela para descargarla e instalarla") {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
             if (!a11y) Banner(
                 "Atlas aún no puede usar su pantalla",
                 "Actívelo en Accesibilidad → Atlas · usar la pantalla",

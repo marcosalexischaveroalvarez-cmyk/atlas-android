@@ -133,6 +133,13 @@ object Api {
         )
     }
 
+    /** Última versión publicada de la app (sin pasar por GitHub): (versionCode, notas, enlace de descarga). */
+    suspend fun checkUpdate(): Triple<Int, String, String?> = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-update", JSONObject().put("op", "check"), 20_000)
+        val j = JSONObject(String(b))
+        Triple(j.optInt("version_code", 0), j.optString("notes"), j.optString("url").ifBlank { null })
+    }
+
     suspend fun rules(): List<AlertRule> = withContext(Dispatchers.IO) {
         val (_, b) = post("atlas-chat", JSONObject().put("op", "rules"), 20_000)
         val arr = JSONObject(String(b)).optJSONArray("rules") ?: JSONArray()
