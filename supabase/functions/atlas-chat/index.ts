@@ -69,7 +69,9 @@ async function callClaude(payload: Record<string, unknown>) {
 async function logUsage(model: string, usage: { input_tokens?: number; output_tokens?: number }) {
   const input = usage?.input_tokens ?? 0;
   const output = usage?.output_tokens ?? 0;
-  const cost = costUsd(model, input, output);
+  // Búsquedas web de Anthropic: 10 USD por cada 1,000.
+  const searches = Number((usage as { server_tool_use?: { web_search_requests?: number } })?.server_tool_use?.web_search_requests ?? 0);
+  const cost = costUsd(model, input, output) + searches * 0.01;
   await supabase.from('atlas_usage').insert({ model, input_tokens: input, output_tokens: output, cost_usd: cost });
   return cost;
 }
@@ -143,7 +145,7 @@ const TOOLS = [
   {
     name: 'pedir_a_muse',
     description:
-      'Consulta a Muse (modelo de Meta) con búsqueda en internet. Úsalo para información actual o precisa (precios, noticias, horarios, datos de empresas, trámites) y para trabajo de oficio pesado como redactar, resumir o comparar. Devuelve su respuesta con fuentes.',
+      'Le pasa a Muse (modelo de Meta) un trabajo de oficio pesado: redactar documentos largos, resumir o comparar mucha información. Para datos actuales usa web_search, no esta herramienta.',
     input_schema: {
       type: 'object',
       properties: {
@@ -281,6 +283,8 @@ type Ctx = { phoneGoal: string | null; rulesChanged: boolean; ambient: 'on' | 'o
 const cleanList = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => String(x).toLowerCase().trim().slice(0, 60)).filter(Boolean).slice(0, 10);
 
 const META_KEY = Deno.env.get('META_API_KEY') ?? '';
+// Buscador web de Anthropic (se ejecuta en sus servidores; filtra resultados solo).
+const WEB_TOOLS = [{ type: 'web_search_20260209', name: 'web_search', max_uses: 4 }];
 const META_MODEL = Deno.env.get('META_MODEL') ?? 'muse-spark-1.1';
 
 /** Muse de Meta por la Responses API (compatible con OpenAI), con búsqueda web y citas. */
@@ -506,9 +510,8 @@ function systemPrompt(memories: { kind: string; content: string }[], reminders: 
     ...PERSONALIDAD,
     'Los proyectos como Liquidaciones VIP los opera Claude. Cuando el señor pida algo pesado para Claude, usa pedir_a_claude y confirma que quedó en el tablero.',
     'Para alarmas, temporizadores, eventos de calendario, llamadas y navegación usa accion_directa (no toca la pantalla). Usa usar_celular solo cuando no haya otra forma, porque al señor le molesta que uses su pantalla.',
-    META_KEY
-      ? 'INTERNET: para datos actuales o precisos (precios, noticias, horarios, empresas, trámites) y trabajo de oficio pesado usa pedir_a_muse; dale la consulta completa porque no ve la conversación, y cita las fuentes en corto. No inventes datos que podrías buscar.'
-      : 'INTERNET: todavía no puedes buscar en internet; si te piden un dato actual, dilo con honestidad y da lo que sepas aclarando que puede estar desactualizado.',
+    'INTERNET: tienes web_search. Úsalo para cualquier dato actual o preciso (tipo de cambio, precios, noticias, clima, horarios, teléfonos y datos de negocios, trámites, resultados) y cuando no estés seguro de algo que se puede verificar. No inventes cifras. El señor está en Mérida, Yucatán: busca con eso en mente. Contesta corto, como se dice en voz alta (sin enlaces ni listas), y menciona la fuente en pocas palabras (por ejemplo "según Banxico").' +
+      (META_KEY ? ' Para trabajo de oficio pesado puedes usar pedir_a_muse; si falla, hazlo tú.' : ''),
     'Cuando pida que le avises (o dejes de avisar) de ciertas notificaciones, usa regla_aviso.',
     'Usa guardar_recuerdo solo cuando el señor pida recordar algo o sea un dato estable y útil.',
     'Cuando el señor, o alguien cuyas palabras te lleguen, mencione un pendiente con hora o lugar, usa crear_recordatorio sin pedir permiso y confírmalo en una frase. Calcula fechas en America/Merida (Mérida, UTC-6). Si falta hora y lugar y no se puede deducir, pregunta una sola cosa corta.',
@@ -629,11 +632,15 @@ Deno.serve(async (req: Request) => {
     const ctx: Ctx = { phoneGoal: null, rulesChanged: false, ambient: null, replyTo: null, savePlace: null, geoChanged: false, actions: [], direct: [] };
     let reply = '';
 
-    for (let i = 0; i < 4; i++) {
-      const r = await callClaude({ model, max_tokens: 4000, system, tools: META_KEY ? TOOLS : TOOLS.filter((t) => t.name !== 'pedir_a_muse'), messages });
+    for (let i = 0; i < 6; i++) {
+      const r = await callClaude({ model, max_tokens: 4000, system, tools: [...(META_KEY ? TOOLS : TOOLS.filter((t) => t.name !== 'pedir_a_muse')), ...WEB_TOOLS], messages });
       totalCost += await logUsage(model, r.usage);
       const texts = (r.content ?? []).filter((b: { type: string }) => b.type === 'text').map((b: { text: string }) => b.text);
-      if (texts.length) reply = texts.join(' ').trim();
+      if (texts.length) reply = texts.join('').replace(/\s+/g, ' ').trim();
+      for (const b of r.content ?? []) {
+        if (b.type === 'server_tool_use' && b.name === 'web_search') ctx.actions.push(`web_search ${JSON.stringify(b.input ?? {}).slice(0, 160)}`);
+      }
+      if (r.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: r.content }); continue; }
       if (r.stop_reason !== 'tool_use') break;
       const results: unknown[] = [];
       for (const block of r.content) {
