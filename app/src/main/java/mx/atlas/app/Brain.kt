@@ -26,6 +26,10 @@ object Brain {
                 "off" -> AmbientService.stop(ctx)
             }
             Speaker.say(ctx, r.reply)
+            r.replyTo?.let { (contacto, texto) ->
+                val res = Replies.send(ctx, contacto, texto)
+                if (res != "ok") { AtlasState.add(Line(false, res, note = "WhatsApp")); Speaker.say(ctx, res) }
+            }
             r.phoneGoal?.let { goal ->
                 val svc = AtlasAccessibilityService.instance
                 if (svc == null || !AtlasAccessibilityService.isEnabled(ctx)) {

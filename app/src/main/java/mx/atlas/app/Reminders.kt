@@ -43,6 +43,25 @@ object Reminders {
 class ReminderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         runCatching { Reminders.sync(applicationContext) }
+        runCatching { Api.dailyIfDue() }.getOrNull()?.let { summary ->
+            val ctx = applicationContext
+            val open = android.app.PendingIntent.getActivity(
+                ctx, 4, android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            ctx.getSystemService(NotificationManager::class.java).notify(
+                7777,
+                NotificationCompat.Builder(ctx, AtlasApp.CH_ALERT)
+                    .setSmallIcon(R.drawable.ic_stat_atlas)
+                    .setContentTitle("Su resumen del día, señor")
+                    .setContentText(summary.take(120))
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+                    .setContentIntent(open)
+                    .setAutoCancel(true)
+                    .build(),
+            )
+            AtlasState.add(Line(false, summary, note = "Resumen del día"))
+        }
         return Result.success()
     }
 }

@@ -128,6 +128,7 @@ class AtlasNotificationListener : NotificationListenerService() {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
 
+        Replies.capture(sbn.packageName, title, text, n)
         val rule = Rules.match(sbn.packageName, label, title, text) ?: return
 
         // WhatsApp y otras apps repiten la misma notificación al actualizarse: avisar una sola vez.
@@ -140,6 +141,7 @@ class AtlasNotificationListener : NotificationListenerService() {
         val resumen = text.take(220)
         val dicho = "Señor, aviso de ${rule.nombre}. $title${if (resumen.isNotBlank()) ": $resumen" else ""}"
         AtlasState.add(Line(false, dicho, note = "Aviso · $label"))
+        Replies.noteAlert(title, resumen, isChat = n.actions?.any { it.remoteInputs != null } == true)
         postAlert(rule.nombre, title, resumen)
         scope.launch { Speaker.say(applicationContext, dicho) }
     }

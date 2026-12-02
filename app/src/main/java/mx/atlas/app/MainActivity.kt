@@ -421,6 +421,15 @@ class MainActivity : ComponentActivity() {
                     }) { Icon(Icons.Default.Close, "Quitar regla", tint = Mute) }
                 }
             }
+            var curtainOn by remember { mutableStateOf(Prefs.curtain) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Cortina al usar la pantalla", color = Ink, fontWeight = FontWeight.SemiBold)
+                    Text("Tapa la pantalla mientras Atlas trabaja por debajo.", color = Mute, fontSize = 13.sp)
+                }
+                Switch(checked = curtainOn, onCheckedChange = { curtainOn = it; Prefs.curtain = it })
+            }
+
             Text("Activar por voz", color = Ink, fontWeight = FontWeight.SemiBold)
             Text(
                 "Con el modo escucha prendido diga \"Oye Atlas\" o \"Atlas\" y su orden. Para abrirlo con el botón lateral, elija Atlas como asistente digital.",

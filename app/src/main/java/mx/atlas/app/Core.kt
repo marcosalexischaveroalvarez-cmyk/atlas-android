@@ -73,6 +73,9 @@ object Prefs {
     var ambientOn: Boolean
         get() = sp.getBoolean("ambient", false)
         set(v) = sp.edit().putBoolean("ambient", v).apply()
+    var curtain: Boolean
+        get() = sp.getBoolean("curtain", true)
+        set(v) = sp.edit().putBoolean("curtain", v).apply()
     var muted: Boolean
         get() = sp.getBoolean("muted", false)
         set(v) = sp.edit().putBoolean("muted", v).apply()
@@ -80,7 +83,7 @@ object Prefs {
 
 class AtlasError(message: String, val code: Int = 0) : IOException(message)
 
-data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null)
+data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null, val replyTo: Pair<String, String>? = null)
 data class PhoneAction(
     val tipo: String,
     val id: Int?,
@@ -126,7 +129,7 @@ object Api {
     }
 
     suspend fun chat(message: String): ChatReply = withContext(Dispatchers.IO) {
-        val (_, b) = post("atlas-chat", JSONObject().put("message", message).put("mode", Prefs.mode))
+        val (_, b) = post("atlas-chat", JSONObject().put("message", message).put("mode", Prefs.mode).put("context", Replies.context()))
         val j = JSONObject(String(b))
         ChatReply(
             reply = j.optString("reply", "Listo, señor."),
@@ -134,6 +137,7 @@ object Api {
             model = j.optString("model").ifBlank { null },
             rulesChanged = j.optBoolean("rules_changed", false),
             ambient = j.optString("ambient").takeIf { it == "on" || it == "off" },
+            replyTo = j.optJSONObject("reply_to")?.let { it.optString("contacto") to it.optString("texto") }?.takeIf { it.second.isNotBlank() },
         )
     }
 
@@ -158,6 +162,13 @@ object Api {
         (0 until arr.length()).map { arr.getJSONObject(it) }
             .map { Triple(it.optString("id"), it.optString("remind_at"), it.optString("text")) }
             .filter { it.first.isNotBlank() && it.second.isNotBlank() }
+    }
+
+    /** Si ya toca (después de las 9 pm) y no existe, arma el resumen del día. */
+    suspend fun dailyIfDue(): String? = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-sync", JSONObject().put("op", "daily"), 90_000)
+        val j = JSONObject(String(b))
+        if (j.optBoolean("ready")) j.optString("summary").ifBlank { null } else null
     }
 
     suspend fun markReminder(id: String, status: String) = withContext(Dispatchers.IO) {

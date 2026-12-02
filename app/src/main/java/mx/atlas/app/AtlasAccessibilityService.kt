@@ -8,7 +8,13 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
 import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
@@ -40,6 +46,36 @@ class AtlasAccessibilityService : AccessibilityService() {
     private var job: Job? = null
     private var nodes: List<AccessibilityNodeInfo> = emptyList()
     private var pendingConfirm: CompletableDeferred<Boolean>? = null
+    private var curtain: TextView? = null
+
+    /** Cortina oscura encima de la pantalla mientras Atlas trabaja; no recibe toques, así que todo pasa por debajo. */
+    private fun showCurtain(text: String) {
+        if (!Prefs.curtain) return
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        val v = curtain ?: TextView(this).apply {
+            setBackgroundColor(Color.argb(242, 4, 24, 28))
+            setTextColor(Color.rgb(228, 243, 241))
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setPadding(64, 64, 64, 64)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }.also { tv ->
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                PixelFormat.TRANSLUCENT,
+            )
+            runCatching { wm.addView(tv, lp); curtain = tv }.onFailure { return }
+        }
+        v.text = "Atlas trabajando…\n\n$text\n\nPara detenerlo baje las notificaciones y toque Detener."
+    }
+
+    private fun hideCurtain() {
+        curtain?.let { v -> runCatching { getSystemService(WindowManager::class.java)?.removeView(v) } }
+        curtain = null
+    }
 
     override fun onServiceConnected() {
         instance = this
@@ -67,6 +103,7 @@ class AtlasAccessibilityService : AccessibilityService() {
         job = null
         pendingConfirm?.complete(false)
         cancelNotifs()
+        hideCurtain()
         AtlasState.agentStatus.value = null
         if (AtlasState.phase.value == Phase.ACTING) AtlasState.phase.value = Phase.IDLE
         if (reason != null) AtlasState.add(Line(false, reason))
@@ -80,6 +117,7 @@ class AtlasAccessibilityService : AccessibilityService() {
         AtlasState.phase.value = Phase.ACTING
         AtlasState.agentStatus.value = goal
         showWorking(goal)
+        showCurtain(goal)
         val steps = JSONArray()
         var lastScreen = ""
         var sameCount = 0
@@ -100,14 +138,17 @@ class AtlasAccessibilityService : AccessibilityService() {
                 action.id?.let { step.put("id", it) }
                 action.texto?.let { step.put("texto", it.take(120)) }
                 AtlasState.agentStatus.value = action.decir.ifBlank { action.tipo }
+                if (action.tipo != "confirmar" && action.tipo != "terminar") showCurtain(action.decir.ifBlank { goal })
 
                 when (action.tipo) {
                     "terminar" -> {
+                        hideCurtain()
                         say(action.decir.ifBlank { if (action.exito == true) "Listo, señor." else "No pude, señor." })
                         return
                     }
                     "confirmar" -> {
                         val q = action.decir.ifBlank { "¿Lo hago, señor?" }
+                        hideCurtain()
                         val yes = askConfirm(q)
                         steps.put(step.put("resultado", if (yes) "Marcos autorizó: $q" else "Marcos NO autorizó"))
                         if (!yes) { say("Va, no hago nada. Ahí lo dejo."); return }
@@ -121,6 +162,7 @@ class AtlasAccessibilityService : AccessibilityService() {
             }
             if (job?.isActive == true) say("Me tardé demasiados pasos, señor. Mejor lo dejo aquí para no hacer un desastre.")
         } finally {
+            hideCurtain()
             cancelNotifs()
             AtlasState.agentStatus.value = null
             if (AtlasState.phase.value == Phase.ACTING) AtlasState.phase.value = Phase.IDLE
