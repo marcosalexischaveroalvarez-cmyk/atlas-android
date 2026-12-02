@@ -115,7 +115,20 @@ class AtlasAccessibilityService : AccessibilityService() {
         pendingConfirm?.complete(yes)
     }
 
+    private fun locked() = getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+
     private suspend fun loop(goal: String) {
+        // Android no deja tocar nada detrás del bloqueo: pedir que desbloquee y esperar hasta 1 minuto.
+        if (locked()) {
+            say("Señor, desbloquee el teléfono y lo hago.")
+            var waited = 0
+            while (locked() && waited < 60_000) { delay(1000); waited += 1000 }
+            if (locked()) {
+                say("Sigue bloqueado; lo dejo pendiente. Pídamelo otra vez cuando lo desbloquee.")
+                runCatching { Api.actionResult("Resultado en el celular (NO LOGRADO, 0 pasos) para \"${goal.removePrefix("[dificil]").trim().take(120)}\": el teléfono estaba bloqueado") }
+                return
+            }
+        }
         AtlasState.phase.value = Phase.ACTING
         val shown = goal.removePrefix("[dificil]").trim()
         AtlasState.agentStatus.value = shown
