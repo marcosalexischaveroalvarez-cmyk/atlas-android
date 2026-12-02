@@ -48,6 +48,12 @@ class AmbientService : Service() {
     private var running = false
     private var held = false
     private var awaitingUntil = 0L
+    // Reconocimiento: primero en el teléfono (sin internet); si el idioma no está descargado o falla, el de Google en línea.
+    private var useOnDevice = true
+    private var errorStreak = 0
+    private var heardCount = 0
+    private var waitingSince = 0L
+    private var warned = false
 
     companion object {
         const val ACTION_STOP = "mx.atlas.app.AMBIENT_STOP"
@@ -122,14 +128,19 @@ class AmbientService : Service() {
 
     private fun listenLoop() {
         if (!running || held) return
-        // No pelear el micrófono con Atlas cuando habla, piensa o usa la pantalla.
-        if (AtlasState.phase.value != Phase.IDLE) { main.postDelayed({ listenLoop() }, 2000); return }
+        // Solo soltar el micrófono mientras Atlas habla o el micrófono principal escucha (máx. 90 s por si se atora el estado).
+        val ph = AtlasState.phase.value
+        if (ph == Phase.SPEAKING || ph == Phase.LISTENING) {
+            if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
+            if (System.currentTimeMillis() - waitingSince < 90_000) { main.postDelayed({ listenLoop() }, 1500); return }
+        }
+        waitingSince = 0L
         if (shouldStopForBattery()) { shutdown("Apagué la escucha para cuidar su batería, señor."); return }
         if (System.currentTimeMillis() - startedAt > MAX_HOURS * 3600_000L) { shutdown("Llevaba $MAX_HOURS horas escuchando; la apagué."); return }
         if (System.currentTimeMillis() - lastFlush > FLUSH_MS || buffer.length > FLUSH_CHARS) flush()
 
-        val r = if (Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
+        val onDevice = useOnDevice && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+        val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
         sr = r
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -141,10 +152,29 @@ class AmbientService : Service() {
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onResults(results: Bundle?) {
                 val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
-                if (heard != null && !wakeWord(heard)) append(heard)
+                errorStreak = 0
+                if (heard != null) {
+                    heardCount++
+                    if (!wakeWord(heard)) append(heard)
+                    val hora = SimpleDateFormat("HH:mm", Locale("es", "MX")).format(Date())
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIF_ID, notification("Escuchando · $heardCount frases (última $hora)${if (onDevice) "" else " · en línea"}"))
+                }
                 next(r, 150)
             }
             override fun onError(error: Int) {
+                // 6 = silencio, 7 = no entendió: normales. Lo demás cuenta como falla.
+                if (error != 6 && error != 7) errorStreak++
+                // 11/12/13 = el reconocedor del teléfono no tiene el español: pasar al de Google en línea.
+                if (onDevice && (error == 11 || error == 12 || error == 13 || errorStreak >= 4)) {
+                    useOnDevice = false; errorStreak = 0; next(r, 300); return
+                }
+                if (errorStreak >= 15 && !warned) {
+                    warned = true
+                    val msg = "No estoy pudiendo transcribir (error $error). Revise que tenga internet y la app Google actualizada."
+                    AtlasState.add(Line(false, msg, note = "Modo escucha"))
+                    getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(msg))
+                }
                 when (error) {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> shutdown("Necesito el permiso del micrófono para escuchar.")
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> next(r, 1500)
@@ -156,7 +186,7 @@ class AmbientService : Service() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
         }
