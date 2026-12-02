@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Atlas</string>
+    <string name="accessibility_label">Atlas · usar la pantalla</string>
+    <string name="accessibility_description">Permite que Atlas lea lo que hay en tu pantalla y toque, escriba o deslice cuando tú se lo pidas. Antes de enviar mensajes, pagar o borrar algo, Atlas siempre te pregunta.</string>
+</resources>

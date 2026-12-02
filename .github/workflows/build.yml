@@ -1,0 +1,33 @@
+name: Compilar APK de Atlas
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: Compilar
+        run: gradle :app:assembleDebug --stacktrace
+      - name: Renombrar APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk atlas.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-apk
+          path: atlas.apk
+      - name: Publicar versión descargable
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Atlas ${{ github.run_number }}
+          files: atlas.apk
