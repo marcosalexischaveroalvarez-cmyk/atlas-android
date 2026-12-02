@@ -54,6 +54,14 @@ class AmbientService : Service() {
     private var heardCount = 0
     private var waitingSince = 0L
     private var warned = false
+    private var btHeld = false
+
+    /** Usa el micrófono de los audífonos si están conectados; lo suelta si se desconectan. */
+    private fun syncHeadset() {
+        val want = Prefs.headsetMic && Headset.connected(this)
+        if (want && !btHeld) btHeld = Headset.acquire(this)
+        else if (!want && btHeld) { Headset.release(this); btHeld = false }
+    }
 
     companion object {
         const val ACTION_STOP = "mx.atlas.app.AMBIENT_STOP"
@@ -135,6 +143,7 @@ class AmbientService : Service() {
             if (System.currentTimeMillis() - waitingSince < 90_000) { main.postDelayed({ listenLoop() }, 1500); return }
         }
         waitingSince = 0L
+        syncHeadset()
         if (shouldStopForBattery()) { shutdown("Apagué la escucha para cuidar su batería, señor."); return }
         if (System.currentTimeMillis() - startedAt > MAX_HOURS * 3600_000L) { shutdown("Llevaba $MAX_HOURS horas escuchando; la apagué."); return }
         if (System.currentTimeMillis() - lastFlush > FLUSH_MS || buffer.length > FLUSH_CHARS) flush()
@@ -158,7 +167,7 @@ class AmbientService : Service() {
                     if (!wakeWord(heard)) append(heard)
                     val hora = SimpleDateFormat("HH:mm", Locale("es", "MX")).format(Date())
                     getSystemService(NotificationManager::class.java)
-                        .notify(NOTIF_ID, notification("Escuchando · $heardCount frases (última $hora)${if (onDevice) "" else " · en línea"}"))
+                        .notify(NOTIF_ID, notification("Escuchando${if (btHeld) " por audífonos" else ""} · $heardCount frases (última $hora)${if (onDevice) "" else " · en línea"}"))
                 }
                 next(r, 150)
             }
@@ -258,6 +267,7 @@ class AmbientService : Service() {
     }
 
     private fun shutdown(msg: String) {
+        if (btHeld) { Headset.release(this); btHeld = false }
         if (running) flush()
         running = false
         active.value = false

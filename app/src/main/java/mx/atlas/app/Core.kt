@@ -76,6 +76,10 @@ object Prefs {
     var curtain: Boolean
         get() = sp.getBoolean("curtain", true)
         set(v) = sp.edit().putBoolean("curtain", v).apply()
+    /** Escuchar por el micrófono de los audífonos Bluetooth cuando estén conectados. */
+    var headsetMic: Boolean
+        get() = sp.getBoolean("headset_mic", true)
+        set(v) = sp.edit().putBoolean("headset_mic", v).apply()
     var muted: Boolean
         get() = sp.getBoolean("muted", false)
         set(v) = sp.edit().putBoolean("muted", v).apply()

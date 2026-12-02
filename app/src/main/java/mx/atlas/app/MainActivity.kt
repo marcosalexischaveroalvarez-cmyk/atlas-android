@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
         if (AtlasState.lines.value.isEmpty()) AtlasState.add(Line(false, saludo()))
         Reminders.schedule(this)
         lifecycleScope.launch { runCatching { Reminders.sync(this@MainActivity) } }
-        if (intent?.action == Intent.ACTION_ASSIST) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); window.decorView.post { mic() } }
+        if (intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); window.decorView.post { mic() } }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Tq, background = Bg, surface = Panel, onSurface = Ink)) {
                 AtlasScreen(
@@ -108,7 +108,9 @@ class MainActivity : ComponentActivity() {
         AmbientService.instance?.hold()
         lifecycleScope.launch {
             AtlasState.phase.value = Phase.LISTENING
-            val heard = listener.listen { partial.value = it }
+            val bt = Headset.acquire(this@MainActivity)
+            if (bt) kotlinx.coroutines.delay(700) // el canal de los audífonos tarda un momento en abrir
+            val heard = try { listener.listen { partial.value = it } } finally { if (bt) Headset.release(this@MainActivity) }
             partial.value = ""
             AtlasState.phase.value = Phase.IDLE
             if (!heard.isNullOrBlank()) handle(heard)
@@ -123,7 +125,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_ASSIST) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); mic() }
+        if (intent.action == Intent.ACTION_ASSIST || intent.action == Intent.ACTION_VOICE_COMMAND) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); mic() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -452,6 +454,18 @@ class MainActivity : ComponentActivity() {
                     }) { Icon(Icons.Default.Close, "Quitar regla", tint = Mute) }
                 }
             }
+            var btOn by remember { mutableStateOf(Prefs.headsetMic) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Escuchar por los audífonos", color = Ink, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (Headset.connected(ctx)) "Audífonos Bluetooth conectados: Atlas lo oye por su micrófono. Mientras escucha, la música baja a calidad de llamada."
+                        else "Cuando conecte audífonos Bluetooth, Atlas lo oirá por su micrófono.",
+                        color = Mute, fontSize = 13.sp,
+                    )
+                }
+                Switch(checked = btOn, onCheckedChange = { btOn = it; Prefs.headsetMic = it })
+            }
             var curtainOn by remember { mutableStateOf(Prefs.curtain) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -463,7 +477,7 @@ class MainActivity : ComponentActivity() {
 
             Text("Activar por voz", color = Ink, fontWeight = FontWeight.SemiBold)
             Text(
-                "Con el modo escucha prendido diga \"Oye Atlas\" o \"Atlas\" y su orden. Para abrirlo con el botón lateral, elija Atlas como asistente digital.",
+                "Con el modo escucha prendido diga \"Oye Atlas\" o \"Atlas\" y su orden. Para abrirlo con el botón lateral o manteniendo presionado el botón de sus audífonos, elija Atlas como asistente digital.",
                 color = Mute, fontSize = 13.sp,
             )
             OutlinedButton(

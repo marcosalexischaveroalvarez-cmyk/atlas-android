@@ -94,9 +94,12 @@ object FollowUp {
         if (!l.available) return null
         val prev = AtlasState.phase.value
         AtlasState.phase.value = Phase.LISTENING
+        val bt = Headset.acquire(ctx)
         return try {
+            if (bt) kotlinx.coroutines.delay(700)
             withTimeoutOrNull(12_000) { runCatching { l.listen { } }.getOrNull() }?.takeIf { it.isNotBlank() }
         } finally {
+            if (bt) Headset.release(ctx)
             if (AtlasState.phase.value == Phase.LISTENING) AtlasState.phase.value = prev
         }
     }
