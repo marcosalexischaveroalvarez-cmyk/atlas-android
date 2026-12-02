@@ -490,6 +490,17 @@ class MainActivity : ComponentActivity() {
                 }
                 Switch(checked = btOn, onCheckedChange = { btOn = it; Prefs.headsetMic = it })
             }
+            var convo by remember { mutableStateOf(Prefs.convoSeconds) }
+            Text("Modo conversación", color = Ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Después de cada respuesta, Atlas lo sigue oyendo unos segundos para que conteste sin decir \"Atlas\". Suena un tono suave y la notificación dice \"Te escucho…\". Necesita la escucha encendida.",
+                color = Mute, fontSize = 13.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Apagado", 5 to "5 s", 8 to "8 s", 12 to "12 s").forEach { (k, label) ->
+                    FilterChip(selected = convo == k, onClick = { convo = k; Prefs.convoSeconds = k }, label = { Text(label) })
+                }
+            }
             var schedOn by remember { mutableStateOf(Prefs.ambientSchedule) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

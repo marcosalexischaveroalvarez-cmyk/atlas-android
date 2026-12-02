@@ -77,6 +77,10 @@ object Prefs {
     var ambientSchedule: Boolean
         get() = sp.getBoolean("ambient_schedule", false)
         set(v) = sp.edit().putBoolean("ambient_schedule", v).apply()
+    /** Modo conversación: segundos que Atlas sigue oyendo tras responder, sin decir "Atlas" (0 = apagado). */
+    var convoSeconds: Int
+        get() = sp.getInt("convo_seconds", 8)
+        set(v) = sp.edit().putInt("convo_seconds", v).apply()
     var curtain: Boolean
         get() = sp.getBoolean("curtain", true)
         set(v) = sp.edit().putBoolean("curtain", v).apply()

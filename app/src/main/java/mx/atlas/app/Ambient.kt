@@ -57,6 +57,38 @@ class AmbientService : Service() {
     private var warned = false
     private var btHeld = false
     private var pausedFor: String? = null
+    private var convoOpen = false
+    private val convoEnd = Runnable {
+        if (convoOpen) {
+            convoOpen = false
+            if (running && pausedFor == null) getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification("Escuchando para recordar lo importante"))
+        }
+    }
+
+    /**
+     * Modo conversación: tras cada respuesta, la siguiente frase cuenta como orden aunque no diga "Atlas".
+     * Se suma un margen porque el reconocedor entrega la frase unos segundos después de que el señor termina.
+     */
+    fun openConversation() {
+        val secs = Prefs.convoSeconds
+        if (secs <= 0 || !running || pausedFor != null) return
+        val window = secs * 1000L + 3000L
+        awaitingUntil = System.currentTimeMillis() + window
+        convoOpen = true
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification("Te escucho… siga hablando sin decir \"Atlas\""))
+        chime()
+        main.removeCallbacks(convoEnd)
+        main.postDelayed(convoEnd, window)
+    }
+
+    /** Sonido corto y bajito para saber que la ventana de conversación está abierta. */
+    private fun chime() {
+        runCatching {
+            val tg = android.media.ToneGenerator(AudioManager.STREAM_NOTIFICATION, 30)
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 120)
+            main.postDelayed({ runCatching { tg.release() } }, 400)
+        }
+    }
 
     private fun inSchedule(): Boolean {
         if (!Prefs.ambientSchedule) return true
@@ -288,7 +320,16 @@ class AmbientService : Service() {
             awaiting -> text.trim()
             else -> return false
         }
+        if (m == null) {
+            // Sin "Atlas": filtrar ruido (muy corto) y pláticas ajenas largas; se guardan como escuchado normal.
+            if (command.length < 2 || command.length > 220) return false
+            awaitingUntil = 0L
+            convoOpen = false
+            scope.launch { Brain.handle(this@AmbientService, command) }
+            return true
+        }
         awaitingUntil = 0L
+        convoOpen = false
         if (command.length < 3) {
             awaitingUntil = System.currentTimeMillis() + 12_000
             scope.launch { Speaker.say(this@AmbientService, "¿Diga, señor?") }

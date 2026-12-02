@@ -64,6 +64,8 @@ object Brain {
             }
             // Fuera de la app: si Atlas preguntó algo, escuchar la respuesta sin que el señor tenga que abrirla.
             if (activity == null && r.phoneGoal == null && FollowUp.isQuestion(r.reply)) FollowUp.listen(ctx, r.reply)
+            // Modo conversación: unos segundos para seguir hablando sin decir "Atlas".
+            else if (r.phoneGoal == null) AmbientService.instance?.openConversation()
         } catch (e: Exception) {
             val msg = "Se me cruzaron los cables: ${e.message}"
             AtlasState.add(Line(false, msg, note = "Error"))
