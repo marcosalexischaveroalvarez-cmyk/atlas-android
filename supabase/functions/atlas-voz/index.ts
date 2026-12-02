@@ -31,9 +31,22 @@ let elCache: { at: number; list: ElVoice[] } | null = null;
 
 const slug = (s: string) => s.normalize('NFD').replace(/\p{Mn}+/gu, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'Voz';
 
+// Voces masculinas de fábrica de ElevenLabs (hablan español con eleven_multilingual_v2).
+const EL_PREMADE_MALE: ElVoice[] = [
+  ['nPczCjzI2devNBz1zQrb', 'Brian'], ['pNInz6obpgDQGcFmaJgB', 'Adam'], ['onwK4e9ZLuTAKqWW03F9', 'Daniel'],
+  ['JBFqnCBsd6RMkjVDRZzb', 'George'], ['pqHfZKP75CvOlQylNhV4', 'Bill'], ['N2lVS1w4EtoT3dr4eOWO', 'Callum'],
+  ['iP95p4xoKVk53GoZ742B', 'Chris'], ['cjVigY5qzO86Huf0OWal', 'Eric'], ['TX3LPaxmHKxFdv7VOQHJ', 'Liam'],
+  ['bIHbv24MWmeRgasZH58o', 'Will'],
+].map(([id, label]) => ({ id, name: `el-ES-${label}`, label }));
+
 async function elVoices(key: string): Promise<ElVoice[]> {
   if (elCache && Date.now() - elCache.at < 10 * 60_000) return elCache.list;
   const r = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key } });
+  // Una llave limitada solo a "Texto a voz" no puede leer la lista: usar las voces masculinas de fábrica.
+  if (r.status === 401 || r.status === 403) {
+    elCache = { at: Date.now(), list: EL_PREMADE_MALE };
+    return EL_PREMADE_MALE;
+  }
   if (!r.ok) throw new Error(`ElevenLabs ${r.status}`);
   const j = await r.json();
   type Raw = { voice_id: string; name: string; labels?: Record<string, string>; category?: string };
@@ -119,8 +132,8 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'Método no permitido' }, 405);
   const expected = Deno.env.get('ATLAS_APP_TOKEN') ?? '';
   if (!expected || !safeEqual(req.headers.get('x-atlas-token') ?? '', expected)) return json({ error: 'No autorizado' }, 401);
-  const elKey = Deno.env.get('ELEVENLABS_API_KEY') ?? '';
-  const gKey = Deno.env.get('GOOGLE_TTS_API_KEY') ?? '';
+  const elKey = (Deno.env.get('ELEVENLABS_API_KEY') ?? '').trim();
+  const gKey = (Deno.env.get('GOOGLE_TTS_API_KEY') ?? '').trim();
   if (!elKey && !gKey) return json({ error: 'Falta ELEVENLABS_API_KEY o GOOGLE_TTS_API_KEY en los secretos de Supabase' }, 503);
 
   let body: { op?: string; text?: string; voice?: string; rate?: number };
