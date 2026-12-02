@@ -134,7 +134,12 @@ Deno.serve(async (req) => {
   if (!expected || !safeEqual(req.headers.get('x-atlas-token') ?? '', expected)) return json({ error: 'No autorizado' }, 401);
   const elKey = (Deno.env.get('ELEVENLABS_API_KEY') ?? '').trim();
   const gKey = (Deno.env.get('GOOGLE_TTS_API_KEY') ?? '').trim();
-  if (!elKey && !gKey) return json({ error: 'Falta ELEVENLABS_API_KEY o GOOGLE_TTS_API_KEY en los secretos de Supabase' }, 503);
+  if (!elKey && !gKey) {
+    // Diagnóstico: nombres de secretos parecidos (nunca valores), por si quedó con otro nombre.
+    const near = Object.keys(Deno.env.toObject()).filter((n) => /ELEVEN|LABS|TTS|VOZ|VOICE/i.test(n)).map((n) => JSON.stringify(n));
+    console.log('atlas-voz sin llave; parecidos:', near.join(', ') || '(ninguno)');
+    return json({ error: `Falta ELEVENLABS_API_KEY en los secretos de Supabase. ${near.length ? `Encontré: ${near.join(', ')} (revise mayúsculas, espacios o guiones).` : 'No encontré ningún secreto parecido.'}` }, 503);
+  }
 
   let body: { op?: string; text?: string; voice?: string; rate?: number };
   try { body = await req.json(); } catch { return json({ error: 'JSON inválido' }, 400); }
