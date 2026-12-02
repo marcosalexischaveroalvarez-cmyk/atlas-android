@@ -410,7 +410,7 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Cargar voces masculinas") }
             }
             voiceMsg?.let { Text(it, color = Mute, fontSize = 13.sp) }
-            voices.take(14).forEach { v ->
+            voices.take(40).forEach { v ->
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(if (v.name == voice) Tq.copy(alpha = 0.15f) else Color.Transparent)

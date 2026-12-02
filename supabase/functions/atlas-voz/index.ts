@@ -33,10 +33,17 @@ const slug = (s: string) => s.normalize('NFD').replace(/\p{Mn}+/gu, '').replace(
 
 // Voces masculinas de fábrica de ElevenLabs (hablan español con eleven_multilingual_v2).
 const EL_PREMADE_MALE: ElVoice[] = [
-  ['nPczCjzI2devNBz1zQrb', 'Brian'], ['pNInz6obpgDQGcFmaJgB', 'Adam'], ['onwK4e9ZLuTAKqWW03F9', 'Daniel'],
-  ['JBFqnCBsd6RMkjVDRZzb', 'George'], ['pqHfZKP75CvOlQylNhV4', 'Bill'], ['N2lVS1w4EtoT3dr4eOWO', 'Callum'],
-  ['iP95p4xoKVk53GoZ742B', 'Chris'], ['cjVigY5qzO86Huf0OWal', 'Eric'], ['TX3LPaxmHKxFdv7VOQHJ', 'Liam'],
-  ['bIHbv24MWmeRgasZH58o', 'Will'],
+  // George va primero: es la voz por defecto de Atlas (decisión del señor).
+  ['JBFqnCBsd6RMkjVDRZzb', 'George'], ['nPczCjzI2devNBz1zQrb', 'Brian'], ['pNInz6obpgDQGcFmaJgB', 'Adam'],
+  ['onwK4e9ZLuTAKqWW03F9', 'Daniel'], ['pqHfZKP75CvOlQylNhV4', 'Bill'], ['CwhRBWXzGAHq8TQ4Fs17', 'Roger'],
+  ['N2lVS1w4EtoT3dr4eOWO', 'Callum'], ['iP95p4xoKVk53GoZ742B', 'Chris'], ['cjVigY5qzO86Huf0OWal', 'Eric'],
+  ['TX3LPaxmHKxFdv7VOQHJ', 'Liam'], ['bIHbv24MWmeRgasZH58o', 'Will'], ['IKne3meq5aSn9XLyUdCD', 'Charlie'],
+  ['VR6AewLTigWG4xSOukaG', 'Arnold'], ['2EiwWnXFnvU5JabPnv8n', 'Clyde'], ['ErXwobaYiN019PkySvjV', 'Antoni'],
+  ['TxGEqnHWrfWFTfGW9XjX', 'Josh'], ['yoZ06aMxZJJ28mfd3POQ', 'Sam'], ['CYw3kZ02Hs0563khs1Fj', 'Dave'],
+  ['D38z5RcWu1voky8WS1ja', 'Fin'], ['29vD33N1CtxCmqQRPOHJ', 'Drew'], ['5Q0t7uMcjvnagumLfvZi', 'Paul'],
+  ['GBv7mTt0atIp3Br8iCZE', 'Thomas'], ['ODq5zmih8GrVes37Dizd', 'Patrick'], ['SOYHLrjzK2X1ezoPC6cr', 'Harry'],
+  ['flq6f7yk4E4fJM5XTYuZ', 'Michael'], ['g5CIjZEefAph4nQFvHAz', 'Ethan'], ['ZQe5CZNOzWyzPSCn5a3c', 'James'],
+  ['Zlb1dXrM653N07WRdFW3', 'Joseph'], ['bVMeCyTHy58xNoL34h3p', 'Jeremy'],
 ].map(([id, label]) => ({ id, name: `el-ES-${label}`, label }));
 
 async function elVoices(key: string): Promise<ElVoice[]> {
@@ -57,7 +64,7 @@ async function elVoices(key: string): Promise<ElVoice[]> {
     const t = JSON.stringify(v.labels ?? {}).toLowerCase() + ' ' + v.name.toLowerCase();
     return (/(mexic|latin|spanish|español|espanol|\bes\b)/.test(t) ? 0 : 2) + (v.category === 'premade' ? 1 : 0);
   };
-  male.sort((a, b) => score(a) - score(b) || a.name.localeCompare(b.name));
+  male.sort((a, b) => (a.name.startsWith('George') ? -1 : 0) - (b.name.startsWith('George') ? -1 : 0) || score(a) - score(b) || a.name.localeCompare(b.name));
   const used = new Set<string>();
   const list = male.map((v) => {
     let label = slug(v.name.split(' - ')[0]);
