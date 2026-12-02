@@ -146,6 +146,11 @@ class MainActivity : ComponentActivity() {
         var a11y by remember { mutableStateOf(AtlasAccessibilityService.isEnabled(ctx)) }
         var notifAccess by remember { mutableStateOf(Rules.listenerEnabled(ctx)) }
         var updateUrl by remember { mutableStateOf<String?>(null) }
+        var geoOk by remember { mutableStateOf(Geo.hasFine(ctx) && Geo.hasBackground(ctx)) }
+        val bgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { geoOk = Geo.hasFine(ctx) && Geo.hasBackground(ctx) }
+        val fineLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            if (Geo.hasFine(ctx)) bgLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
         val ambientOn by AmbientService.active.collectAsState()
         var askAmbient by remember { mutableStateOf(false) }
         val listState = rememberLazyListState()
@@ -171,6 +176,7 @@ class MainActivity : ComponentActivity() {
                 if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                     a11y = AtlasAccessibilityService.isEnabled(ctx)
                     notifAccess = Rules.listenerEnabled(ctx)
+                    geoOk = Geo.hasFine(ctx) && Geo.hasBackground(ctx)
                 }
             }
             lifecycle.addObserver(obs)
@@ -205,6 +211,13 @@ class MainActivity : ComponentActivity() {
                 "Atlas aún no puede avisarle de notificaciones",
                 "Actívelo en Acceso a notificaciones → Atlas",
             ) { Rules.openListenerSettings(ctx) }
+            if (!geoOk) Banner(
+                "Atlas aún no puede avisarle al llegar a un lugar",
+                "Permita la ubicación \"todo el tiempo\"",
+            ) {
+                if (!Geo.hasFine(ctx)) fineLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                else bgLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
             if (Prefs.token.isBlank()) Banner("Falta conectar con Supabase", "Ponga su token de Atlas en Ajustes") { showSettings = true }
 
             // Orb + estado

@@ -176,7 +176,10 @@ Deno.serve(async (req) => {
   const expected = Deno.env.get('ATLAS_APP_TOKEN') ?? '';
   if (!expected || !safeEqual(req.headers.get('x-atlas-token') ?? '', expected)) return json({ error: 'No autorizado' }, 401);
 
-  let body: { op?: string; text?: string; from?: string; to?: string; id?: string; status?: string };
+  let body: {
+    op?: string; text?: string; from?: string; to?: string; id?: string; status?: string;
+    name?: string; kind?: string; lat?: number; lng?: number; radius?: number; place_id?: string;
+  };
   try { body = await req.json(); } catch { return json({ error: 'JSON inválido' }, 400); }
 
   try {
@@ -187,6 +190,53 @@ Deno.serve(async (req) => {
     }
 
     if (body.op === 'daily') return json(await daily(Boolean((body as { force?: boolean }).force)));
+
+    if (body.op === 'place_save') {
+      const name = String(body.name ?? '').trim().slice(0, 80);
+      const lat = Number(body.lat), lng = Number(body.lng);
+      if (!name || !isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return json({ error: 'Datos de lugar inválidos' }, 400);
+      const kinds = ['casa', 'escuela', 'trabajo', 'tienda', 'negocio', 'otro'];
+      const kind = kinds.includes(String(body.kind)) ? String(body.kind) : 'otro';
+      const radius = Math.min(2000, Math.max(30, Math.round(Number(body.radius ?? 150) || 150)));
+      const { data: prev } = await supabase.from('atlas_places').select('id').ilike('name', name.replace(/[%_]/g, '')).limit(1);
+      const row = { name, kind, latitude: lat, longitude: lng, radius_m: radius, updated_at: new Date().toISOString() };
+      const { error } = prev?.length
+        ? await supabase.from('atlas_places').update(row).eq('id', prev[0].id)
+        : await supabase.from('atlas_places').insert(row);
+      if (error) return json({ error: error.message }, 500);
+      // Recordatorios que esperaban este lugar por nombre.
+      const { data: pl } = await supabase.from('atlas_places').select('id').ilike('name', name.replace(/[%_]/g, '')).limit(1);
+      if (pl?.length) {
+        await supabase.from('atlas_reminders').update({ place_id: pl[0].id })
+          .is('place_id', null).eq('status', 'pendiente').ilike('place_query', name.replace(/[%_]/g, ''));
+      }
+      return json({ ok: true });
+    }
+
+    if (body.op === 'geo') {
+      // Lugares con coordenadas que tienen recordatorios pendientes: la app les pone una geocerca.
+      const { data: rems } = await supabase.from('atlas_reminders').select('place_id')
+        .eq('status', 'pendiente').in('kind', ['lugar', 'ambos']).not('place_id', 'is', null).limit(200);
+      const ids = [...new Set((rems ?? []).map((r: { place_id: string }) => r.place_id))];
+      if (!ids.length) return json({ places: [] });
+      const { data, error } = await supabase.from('atlas_places').select('id, name, latitude, longitude, radius_m')
+        .in('id', ids).not('latitude', 'is', null).not('longitude', 'is', null).limit(90);
+      if (error) return json({ error: error.message }, 500);
+      return json({ places: data ?? [] });
+    }
+
+    if (body.op === 'geo_enter') {
+      if (!/^[0-9a-f-]{36}$/i.test(String(body.place_id ?? ''))) return json({ error: 'id inválido' }, 400);
+      const { data: place } = await supabase.from('atlas_places').select('name').eq('id', body.place_id).limit(1);
+      const { data, error } = await supabase.from('atlas_reminders').select('id, text, remind_at')
+        .eq('status', 'pendiente').eq('place_id', body.place_id).limit(10);
+      if (error) return json({ error: error.message }, 500);
+      // "ambos": solo si ya pasó la hora (o no tiene).
+      const now = Date.now();
+      const due = (data ?? []).filter((r: { remind_at: string | null }) => !r.remind_at || new Date(r.remind_at).getTime() <= now + 15 * 60_000);
+      if (due.length) await supabase.from('atlas_reminders').update({ status: 'avisado' }).in('id', due.map((r: { id: string }) => r.id));
+      return json({ place: place?.[0]?.name ?? '', reminders: due.map((r: { id: string; text: string }) => ({ id: r.id, text: r.text })) });
+    }
 
     if (body.op === 'reminders') {
       const until = new Date(Date.now() + 30 * 60_000).toISOString();

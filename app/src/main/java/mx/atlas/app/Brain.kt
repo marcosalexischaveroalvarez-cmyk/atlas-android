@@ -26,6 +26,15 @@ object Brain {
                 "off" -> AmbientService.stop(ctx)
             }
             Speaker.say(ctx, r.reply)
+            if (r.geoChanged) runCatching { Geo.sync(ctx) }
+            r.savePlace?.let { (nombre, tipo, radio) ->
+                val res = Geo.savePlace(ctx, nombre, tipo, radio)
+                if (res != "ok") { AtlasState.add(Line(false, res, note = "Lugares")); Speaker.say(ctx, res) }
+                else if (!Geo.hasBackground(ctx)) {
+                    val msg = "Lugar guardado. Para que le avise al llegar, en la app de Atlas permita la ubicación todo el tiempo."
+                    AtlasState.add(Line(false, msg, note = "Lugares"))
+                }
+            }
             r.replyTo?.let { (contacto, texto) ->
                 val res = Replies.send(ctx, contacto, texto)
                 if (res != "ok") { AtlasState.add(Line(false, res, note = "WhatsApp")); Speaker.say(ctx, res) }

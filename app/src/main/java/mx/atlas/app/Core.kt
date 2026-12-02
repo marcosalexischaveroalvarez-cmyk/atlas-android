@@ -83,7 +83,7 @@ object Prefs {
 
 class AtlasError(message: String, val code: Int = 0) : IOException(message)
 
-data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null, val replyTo: Pair<String, String>? = null)
+data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null, val replyTo: Pair<String, String>? = null, val savePlace: Triple<String, String, Int>? = null, val geoChanged: Boolean = false)
 data class PhoneAction(
     val tipo: String,
     val id: Int?,
@@ -137,6 +137,8 @@ object Api {
             model = j.optString("model").ifBlank { null },
             rulesChanged = j.optBoolean("rules_changed", false),
             ambient = j.optString("ambient").takeIf { it == "on" || it == "off" },
+            savePlace = j.optJSONObject("save_place")?.let { Triple(it.optString("nombre"), it.optString("tipo", "otro"), it.optInt("radio", 150)) }?.takeIf { it.first.isNotBlank() },
+            geoChanged = j.optBoolean("geo_changed", false),
             replyTo = j.optJSONObject("reply_to")?.let { it.optString("contacto") to it.optString("texto") }?.takeIf { it.second.isNotBlank() },
         )
     }
@@ -169,6 +171,26 @@ object Api {
         val (_, b) = post("atlas-sync", JSONObject().put("op", "daily"), 90_000)
         val j = JSONObject(String(b))
         if (j.optBoolean("ready")) j.optString("summary").ifBlank { null } else null
+    }
+
+    suspend fun savePlace(name: String, kind: String, lat: Double, lng: Double, radius: Int) = withContext(Dispatchers.IO) {
+        post("atlas-sync", JSONObject().put("op", "place_save").put("name", name).put("kind", kind).put("lat", lat).put("lng", lng).put("radius", radius), 20_000)
+        Unit
+    }
+
+    suspend fun geoPlaces(): List<GeoPlace> = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-sync", JSONObject().put("op", "geo"), 20_000)
+        val arr = JSONObject(String(b)).optJSONArray("places") ?: JSONArray()
+        (0 until arr.length()).map { arr.getJSONObject(it) }.map {
+            GeoPlace(it.optString("id"), it.optString("name"), it.optDouble("latitude"), it.optDouble("longitude"), it.optInt("radius_m", 150))
+        }.filter { it.id.isNotBlank() && !it.lat.isNaN() && !it.lng.isNaN() }
+    }
+
+    suspend fun geoEnter(placeId: String): Pair<String, List<String>> = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-sync", JSONObject().put("op", "geo_enter").put("place_id", placeId), 20_000)
+        val j = JSONObject(String(b))
+        val arr = j.optJSONArray("reminders") ?: JSONArray()
+        j.optString("place") to (0 until arr.length()).map { arr.getJSONObject(it).optString("text") }.filter { it.isNotBlank() }
     }
 
     suspend fun markReminder(id: String, status: String) = withContext(Dispatchers.IO) {

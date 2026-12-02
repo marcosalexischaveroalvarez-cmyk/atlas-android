@@ -205,6 +205,19 @@ const TOOLS = [
     },
   },
   {
+    name: 'guardar_lugar',
+    description: 'Guarda la ubicación ACTUAL del celular como un lugar con nombre (casa, escuela de los niños, trabajo, una tienda). Úsala cuando el señor diga "guarda este lugar como…" o "aquí es…". Después los recordatorios por ese lugar sonarán al llegar.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        nombre: { type: 'string', description: 'Nombre corto, por ejemplo "escuela", "casa", "Sam\'s Club".' },
+        tipo: { type: 'string', enum: ['casa', 'escuela', 'trabajo', 'tienda', 'negocio', 'otro'] },
+        radio_m: { type: 'integer', description: 'Radio en metros para avisar al llegar (30 a 2000, normal 150).' },
+      },
+      required: ['nombre'],
+    },
+  },
+  {
     name: 'resumen_del_dia',
     description: 'Arma (o actualiza) el resumen de hoy: qué pasó, qué quedó pendiente y qué viene mañana. Úsala cuando el señor pregunte qué pasó hoy, cómo le fue o pida su resumen.',
     input_schema: { type: 'object', properties: {} },
@@ -227,7 +240,7 @@ const TOOLS = [
   },
 ];
 
-type Ctx = { phoneGoal: string | null; rulesChanged: boolean; ambient: 'on' | 'off' | null; replyTo: { contacto: string; texto: string } | null };
+type Ctx = { phoneGoal: string | null; rulesChanged: boolean; ambient: 'on' | 'off' | null; replyTo: { contacto: string; texto: string } | null; savePlace: { nombre: string; tipo: string; radio: number } | null; geoChanged: boolean };
 
 const cleanList = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => String(x).toLowerCase().trim().slice(0, 60)).filter(Boolean).slice(0, 10);
 
@@ -257,7 +270,7 @@ async function runTool(name: string, input: Record<string, unknown>, ctx: Ctx): 
     if (!remindAt && !lugar) return 'Falta la hora o el lugar, no se creó.';
     let placeId: string | null = null;
     if (lugar) {
-      const { data } = await supabase.from('atlas_places').select('id').ilike('name', lugar).limit(1);
+      const { data } = await supabase.from('atlas_places').select('id').ilike('name', `%${lugar}%`).limit(1);
       placeId = data?.[0]?.id ?? null;
     }
     const origen = ['marcos', 'vanessa', 'otro'].includes(String(input.origen)) ? String(input.origen) : 'marcos';
@@ -266,7 +279,10 @@ async function runTool(name: string, input: Record<string, unknown>, ctx: Ctx): 
       text: texto, kind, remind_at: remindAt, place_id: placeId, place_query: lugar, origin: origen,
       heard_from: input.escuchado_de ? String(input.escuchado_de).slice(0, 80) : null,
     });
-    return error ? `Error al crear el recordatorio: ${error.message}` : 'Recordatorio creado.';
+    if (!error && lugar) ctx.geoChanged = true;
+    if (error) return `Error al crear el recordatorio: ${error.message}`;
+    if (lugar && !placeId) return `Recordatorio creado, pero todavía no tengo guardado el lugar "${lugar}". Dile al señor que cuando esté ahí diga "Atlas, guarda este lugar como ${lugar}" para que suene al llegar.`;
+    return 'Recordatorio creado.';
   }
 
   if (name === 'pedir_a_claude') {
@@ -346,6 +362,13 @@ async function runTool(name: string, input: Record<string, unknown>, ctx: Ctx): 
     return 'La app lo enviará desde la notificación en cuanto termines de hablar. Di en una frase que ya lo mandas.';
   }
 
+  if (name === 'guardar_lugar') {
+    const nombre = String(input.nombre ?? '').trim().slice(0, 80);
+    if (!nombre) return 'Falta el nombre del lugar.';
+    ctx.savePlace = { nombre, tipo: String(input.tipo ?? 'otro'), radio: Number(input.radio_m ?? 150) || 150 };
+    return 'La app tomará la ubicación actual y guardará el lugar en cuanto termines de hablar. Confírmalo en una frase.';
+  }
+
   if (name === 'resumen_del_dia') {
     const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/atlas-sync`, {
       method: 'POST',
@@ -400,7 +423,8 @@ function systemPrompt(memories: { kind: string; content: string }[], reminders: 
     'ENTREVISTA: si el señor dice "entrevístame" o quiere que lo conozcas mejor, hazle UNA pregunta a la vez sobre su trabajo, negocios, horarios, personas importantes, metas y gustos; guarda cada respuesta útil con guardar_recuerdo y sigue con la siguiente pregunta hasta que diga basta.',
     'Para contestar un mensaje que acaba de llegar usa responder_mensaje (no abre la pantalla); si no hay notificación de ese chat, usa usar_celular.',
     'Cada noche a partir de las 9 se arma el resumen del día solo; si lo pide antes, usa resumen_del_dia.',
-    'Lo que tú no puedes hacer todavía (no lo prometas): ver la pantalla de la computadora, rutas o comercios cercanos, recordatorios por lugar, reconocer voces.',
+    'Los recordatorios por lugar suenan al llegar a un lugar guardado con guardar_lugar. Para un tipo de comercio sin lugar guardado (cualquier tortillería), todavía no puedes buscar el más cercano: dilo y sugiere guardar su tortillería de siempre.',
+    'Lo que tú no puedes hacer todavía (no lo prometas): ver la pantalla de la computadora, rutas o buscar comercios cercanos, reconocer voces.',
     `Ahora son: ${ahora}.`,
     'PERFIL DEL SEÑOR:\n' + (perfil.length ? perfil.join('\n') : '(vacío)'),
     'HABILIDADES APRENDIDAS:\n' + (skills.length ? skills.map((k) => `- ${k.nombre}: ${k.cuando}${k.delicada ? ' (delicada)' : ''}`).join('\n') : '(ninguna todavía)'),
@@ -477,7 +501,7 @@ Deno.serve(async (req: Request) => {
     ];
 
     const system = systemPrompt(found ?? [], reminders, (perf ?? []).map((m: { content: string }) => '- ' + m.content), sks ?? [], String(body.context ?? '').slice(0, 1500));
-    const ctx: Ctx = { phoneGoal: null, rulesChanged: false, ambient: null, replyTo: null };
+    const ctx: Ctx = { phoneGoal: null, rulesChanged: false, ambient: null, replyTo: null, savePlace: null, geoChanged: false };
     let reply = '';
 
     for (let i = 0; i < 4; i++) {
@@ -504,7 +528,7 @@ Deno.serve(async (req: Request) => {
       { session_id: sessionId, role: 'assistant', content: reply, model },
     ]);
 
-    return json({ reply, model, session_id: sessionId, phone_goal: ctx.phoneGoal, rules_changed: ctx.rulesChanged, ambient: ctx.ambient, reply_to: ctx.replyTo, cost_usd: Number(totalCost.toFixed(6)) });
+    return json({ reply, model, session_id: sessionId, phone_goal: ctx.phoneGoal, rules_changed: ctx.rulesChanged, ambient: ctx.ambient, reply_to: ctx.replyTo, save_place: ctx.savePlace, geo_changed: ctx.geoChanged, cost_usd: Number(totalCost.toFixed(6)) });
   } catch (e) {
     console.error(e);
     return json({ error: 'Atlas no pudo responder en este momento' }, 502);

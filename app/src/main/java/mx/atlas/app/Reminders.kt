@@ -43,6 +43,7 @@ object Reminders {
 class ReminderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         runCatching { Reminders.sync(applicationContext) }
+        runCatching { Geo.sync(applicationContext) }
         runCatching { Api.dailyIfDue() }.getOrNull()?.let { summary ->
             val ctx = applicationContext
             val open = android.app.PendingIntent.getActivity(
