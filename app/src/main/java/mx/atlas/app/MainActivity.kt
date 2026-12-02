@@ -16,6 +16,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -329,7 +331,9 @@ class MainActivity : ComponentActivity() {
         }
 
         if (showSettings) {
-            ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = Panel) {
+            // Abierta completa para que todo Ajustes se pueda recorrer con el dedo.
+            ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = Panel,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
                 SettingsSheet(onClose = { showSettings = false })
             }
         }
@@ -381,7 +385,11 @@ class MainActivity : ComponentActivity() {
             if (Prefs.token.isNotBlank()) runCatching { rules = Rules.refresh() }.onFailure { rulesMsg = it.message }
         }
 
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
+                .padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Text("Ajustes", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
             Text("Token de Atlas", color = Ink, fontWeight = FontWeight.SemiBold)
