@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             if (Prefs.token.isNotBlank()) {
                 runCatching { Rules.refresh() }
+                runCatching { Api.usage() }
                 runCatching { Api.checkUpdate() }.getOrNull()?.let { (vc, _, url) ->
                     if (vc > BuildConfig.VERSION_CODE && url != null) updateUrl = url
                 }
@@ -193,7 +194,19 @@ class MainActivity : ComponentActivity() {
         ) {
             // Header
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Atlas", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                val spend by AtlasState.spend.collectAsState()
+                Column(Modifier.weight(1f)) {
+                    Text("Atlas", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    spend?.let { (hoy, mes) ->
+                        Text(
+                            "API: hoy $" + String.format(java.util.Locale.US, "%.2f", hoy) + " · mes $" + String.format(java.util.Locale.US, "%.2f", mes) + " USD",
+                            color = Mute, fontSize = 12.sp,
+                            modifier = Modifier.clickable {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://console.anthropic.com/settings/billing")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            },
+                        )
+                    }
+                }
                 IconButton(onClick = { if (ambientOn) AmbientService.stop(ctx) else askAmbient = true }) {
                     Icon(Icons.Default.Hearing, if (ambientOn) "Dejar de escuchar" else "Modo escucha", tint = if (ambientOn) Coral else Mute)
                 }
@@ -405,9 +418,9 @@ class MainActivity : ComponentActivity() {
 
             Text("Modelos que usa Atlas", color = Ink, fontWeight = FontWeight.SemiBold)
             Text(
-                "Auto: Claude Haiku 5.5 decide quién contesta (Haiku 5.5 lo sencillo, Sonnet 5.5 lo intermedio, Opus 5.5 lo difícil).\n" +
-                    "Rápido: Haiku 5.5. Profundo: Opus 5.5.\n" +
-                    "Usar la pantalla: Sonnet 5.5, y Opus 5.5 si se atora.\n" +
+                "Lee: Claude Haiku 5.5 clasifica cada mensaje (no contesta).\n" +
+                    "Interpreta y contesta: Sonnet 5.5; Opus 5.5 si es difícil. Rápido = Sonnet directo. Profundo = Opus.\n" +
+                    "Usar la pantalla: Sonnet 5.5; Opus 5.5 si la tarea es compleja o se atora.\n" +
                     "Modo escucha: Haiku 5.5 resume lo importante.\n" +
                     "Debajo de cada respuesta verá qué modelo contestó.",
                 color = Mute, fontSize = 13.sp,

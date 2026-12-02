@@ -130,8 +130,13 @@ object Api {
 
     suspend fun chat(message: String, extra: String = ""): ChatReply = withContext(Dispatchers.IO) {
         val context = listOf(extra, Replies.context()).filter { it.isNotBlank() }.joinToString("\n")
-        val (_, b) = post("atlas-chat", JSONObject().put("message", message).put("mode", Prefs.mode).put("context", context))
+        val amb = AmbientService.instance
+        val body = JSONObject().put("message", message).put("mode", Prefs.mode).put("context", context)
+            .put("ambient_on", amb != null)
+        amb?.recent()?.takeIf { it.isNotBlank() }?.let { body.put("heard", it) }
+        val (_, b) = post("atlas-chat", body)
         val j = JSONObject(String(b))
+        j.optJSONObject("spend")?.let { AtlasState.spend.value = it.optDouble("today", 0.0) to it.optDouble("month", 0.0) }
         ChatReply(
             reply = j.optString("reply", "Listo, señor."),
             phoneGoal = j.optString("phone_goal").takeIf { it.isNotBlank() && it != "null" },
@@ -230,6 +235,12 @@ object Api {
             ) to j.optString("model").ifBlank { null }
         }
 
+    suspend fun usage() = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-chat", JSONObject().put("op", "usage"))
+        val j = JSONObject(String(b))
+        AtlasState.spend.value = j.optDouble("today", 0.0) to j.optDouble("month", 0.0)
+    }
+
     suspend fun speech(text: String, voice: String): ByteArray = withContext(Dispatchers.IO) {
         val body = JSONObject().put("text", text)
         if (voice.isNotBlank()) body.put("voice", voice)
@@ -253,6 +264,8 @@ object AtlasState {
     private val _lines = MutableStateFlow(listOf<Line>())
     val lines = _lines.asStateFlow()
     val agentStatus = MutableStateFlow<String?>(null)
+    /** Gasto estimado en la API de Anthropic (USD): hoy y este mes, hora de Mérida. */
+    val spend = MutableStateFlow<Pair<Double, Double>?>(null)
 
     fun add(line: Line) {
         _lines.value = (_lines.value + line).takeLast(60)

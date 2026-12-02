@@ -115,9 +115,10 @@ class AtlasAccessibilityService : AccessibilityService() {
 
     private suspend fun loop(goal: String) {
         AtlasState.phase.value = Phase.ACTING
-        AtlasState.agentStatus.value = goal
-        showWorking(goal)
-        showCurtain(goal)
+        val shown = goal.removePrefix("[dificil]").trim()
+        AtlasState.agentStatus.value = shown
+        showWorking(shown)
+        showCurtain(shown)
         val steps = JSONArray()
         var lastScreen = ""
         var sameCount = 0
@@ -138,7 +139,7 @@ class AtlasAccessibilityService : AccessibilityService() {
                 action.id?.let { step.put("id", it) }
                 action.texto?.let { step.put("texto", it.take(120)) }
                 AtlasState.agentStatus.value = action.decir.ifBlank { action.tipo }
-                if (action.tipo != "confirmar" && action.tipo != "terminar") showCurtain(action.decir.ifBlank { goal })
+                if (action.tipo != "confirmar" && action.tipo != "terminar") showCurtain(action.decir.ifBlank { shown })
 
                 when (action.tipo) {
                     "terminar" -> {

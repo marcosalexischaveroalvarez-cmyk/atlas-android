@@ -52,7 +52,7 @@ class AmbientService : Service() {
     companion object {
         const val ACTION_STOP = "mx.atlas.app.AMBIENT_STOP"
         private const val NOTIF_ID = 4242
-        private const val FLUSH_MS = 10 * 60_000L
+        private const val FLUSH_MS = 5 * 60_000L
         private const val FLUSH_CHARS = 4000
         private const val MAX_HOURS = 12
         val active = MutableStateFlow(false)
@@ -90,6 +90,9 @@ class AmbientService : Service() {
         listenLoop()
         return START_STICKY
     }
+
+    /** Lo escuchado que todavía no se manda a la memoria (para que Atlas pueda contestar "¿qué escuchaste?"). */
+    fun recent(): String = buffer.toString().takeLast(2500)
 
     /** El micrófono principal de la app lo necesita: soltarlo un momento. */
     fun hold(ms: Long = 20_000) {
