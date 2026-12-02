@@ -410,18 +410,35 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Cargar voces masculinas") }
             }
             voiceMsg?.let { Text(it, color = Mute, fontSize = 13.sp) }
+            val current = voice.ifBlank { "el-ES-George" }
+            Text(
+                "Voz actual: " + current.substringAfter('-').substringAfter('-') +
+                    if (voices.isEmpty()) "  ·  toque \"Cargar voces masculinas\" para ver más" else "  ·  toque ▶ para oír y \"Usar\" para elegir",
+                color = Tq, fontSize = 13.sp,
+            )
             voices.take(40).forEach { v ->
+                val chosen = v.name == current
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(if (v.name == voice) Tq.copy(alpha = 0.15f) else Color.Transparent)
-                        .clickable {
-                            voice = v.name; Prefs.voice = v.name
-                            scope.launch { Speaker.say(ctx, "Así sueno, señor. Imponente pero con estilo, ¿no cree?") }
-                        }.padding(12.dp),
+                        .background(if (chosen) Tq.copy(alpha = 0.15f) else Color.Transparent)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(v.name.substringAfter('-').substringAfter('-'), color = Ink, modifier = Modifier.weight(1f))
-                    Text(v.name.take(5) + " · " + v.tier, color = Mute, fontSize = 12.sp)
+                    TextButton(onClick = {
+                        // Oír sin elegir: usa esta voz solo para la muestra.
+                        val prev = Prefs.voice
+                        Prefs.voice = v.name
+                        scope.launch {
+                            Speaker.say(ctx, "Así sueno, señor. Imponente pero con estilo, ¿no cree?")
+                            if (Prefs.voice == v.name && v.name != voice) Prefs.voice = prev
+                        }
+                    }) { Text("▶") }
+                    Column(Modifier.weight(1f)) {
+                        Text(v.name.substringAfter('-').substringAfter('-'), color = Ink, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
+                        Text(v.tier, color = Mute, fontSize = 12.sp)
+                    }
+                    if (chosen) Text("✓ En uso", color = Tq, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
+                    else Button(onClick = { voice = v.name; Prefs.voice = v.name; voiceMsg = "Listo: Atlas ahora habla con ${v.name.substringAfter('-').substringAfter('-')}." }) { Text("Usar") }
                 }
             }
 
