@@ -42,6 +42,12 @@ object Brain {
                     AtlasState.add(Line(false, msg, note = "Lugares"))
                 }
             }
+            for (a in r.direct) {
+                val res = DirectActions.run(ctx, a)
+                runCatching { Api.actionResult("Resultado de ${a.optString("tipo")}: $res") }
+                if (!res.startsWith("ok")) { AtlasState.add(Line(false, res, note = "Acción")); Speaker.say(ctx, res) }
+                else AtlasState.add(Line(false, res.removePrefix("ok: ").replaceFirstChar { it.uppercase() }, note = "Hecho sin usar la pantalla"))
+            }
             r.replyTo?.let { (contacto, texto) ->
                 val res = Replies.send(ctx, contacto, texto)
                 if (res != "ok") { AtlasState.add(Line(false, res, note = "WhatsApp")); Speaker.say(ctx, res) }

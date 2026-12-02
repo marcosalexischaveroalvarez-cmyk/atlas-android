@@ -154,6 +154,30 @@ const TOOLS = [
     },
   },
   {
+    name: 'accion_directa',
+    description:
+      'Hace tareas directo con Android SIN usar la pantalla: alarma (hora y días), temporizador, evento en el calendario, llamada y navegación a un destino. Prefiérela siempre sobre usar_celular para estas cosas. Llamar es delicado: primero di a quién vas a llamar y usa confirmado=true solo cuando el señor ya dijo que sí en esta conversación.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        tipo: { type: 'string', enum: ['alarma', 'temporizador', 'evento', 'llamar', 'navegar'] },
+        hora: { type: 'string', description: 'alarma: HH:MM en 24 h, hora de Mérida.' },
+        dias: { type: 'array', items: { type: 'string', enum: ['lun', 'mar', 'mie', 'jue', 'vie', 'sab', 'dom'] }, description: 'alarma: días que se repite; vacío = una sola vez.' },
+        segundos: { type: 'integer', description: 'temporizador: duración en segundos.' },
+        mensaje: { type: 'string', description: 'alarma/temporizador: etiqueta corta.' },
+        titulo: { type: 'string', description: 'evento: título.' },
+        inicio: { type: 'string', description: 'evento: ISO 8601 con -06:00.' },
+        fin: { type: 'string', description: 'evento: ISO 8601 con -06:00; si falta, dura 1 hora.' },
+        lugar: { type: 'string', description: 'evento: lugar.' },
+        aviso_min: { type: 'integer', description: 'evento: minutos antes para avisar (normal 15).' },
+        contacto: { type: 'string', description: 'llamar: nombre como está en sus contactos, o el número.' },
+        destino: { type: 'string', description: 'navegar: dirección o lugar.' },
+        confirmado: { type: 'boolean', description: 'llamar: true solo si el señor ya aceptó.' },
+      },
+      required: ['tipo'],
+    },
+  },
+  {
     name: 'regla_aviso',
     description:
       'Crea o quita una regla de avisos: Atlas lee las notificaciones del celular y solo avisa en voz alta las que cumplen una regla (por ejemplo ventas de Mercado Libre o mensajes de una persona). Úsala cuando el señor pida que le avise (o deje de avisar) de cierto tipo de notificación.',
@@ -239,7 +263,7 @@ const TOOLS = [
   },
 ];
 
-type Ctx = { phoneGoal: string | null; rulesChanged: boolean; ambient: 'on' | 'off' | null; replyTo: { contacto: string; texto: string } | null; savePlace: { nombre: string; tipo: string; radio: number } | null; geoChanged: boolean; actions: string[] };
+type Ctx = { phoneGoal: string | null; rulesChanged: boolean; ambient: 'on' | 'off' | null; replyTo: { contacto: string; texto: string } | null; savePlace: { nombre: string; tipo: string; radio: number } | null; geoChanged: boolean; actions: string[]; direct: Record<string, unknown>[] };
 
 const cleanList = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => String(x).toLowerCase().trim().slice(0, 60)).filter(Boolean).slice(0, 10);
 
@@ -298,6 +322,15 @@ async function runTool(name: string, input: Record<string, unknown>, ctx: Ctx): 
     if (!objetivo) return 'Falta el objetivo.';
     ctx.phoneGoal = (input.dificil === true ? '[dificil] ' : '') + objetivo;
     return 'La app empezará a usar la pantalla en cuanto termines de hablar. Avísale en una frase corta que ya vas.';
+  }
+
+  if (name === 'accion_directa') {
+    const tipo = String(input.tipo ?? '');
+    if (!['alarma', 'temporizador', 'evento', 'llamar', 'navegar'].includes(tipo)) return 'Tipo de acción desconocido.';
+    if (tipo === 'llamar' && input.confirmado !== true) return 'Primero dile al señor a quién vas a llamar y espera su sí.';
+    if (ctx.direct.length >= 5) return 'Demasiadas acciones en un turno.';
+    ctx.direct.push(input);
+    return 'La app lo hará directo (sin usar la pantalla) en cuanto termines de hablar. Confírmalo en una frase.';
   }
 
   if (name === 'regla_aviso') {
@@ -413,7 +446,7 @@ function systemPrompt(memories: { kind: string; content: string }[], reminders: 
   return [
     ...PERSONALIDAD,
     'Los proyectos como Liquidaciones VIP los opera Claude. Cuando el señor pida algo pesado para Claude, usa pedir_a_claude y confirma que quedó en el tablero.',
-    'Cuando pida hacer algo en su celular, usa usar_celular con el objetivo completo.',
+    'Para alarmas, temporizadores, eventos de calendario, llamadas y navegación usa accion_directa (no toca la pantalla). Usa usar_celular solo cuando no haya otra forma, porque al señor le molesta que uses su pantalla.',
     'Cuando pida que le avises (o dejes de avisar) de ciertas notificaciones, usa regla_aviso.',
     'Usa guardar_recuerdo solo cuando el señor pida recordar algo o sea un dato estable y útil.',
     'Cuando el señor, o alguien cuyas palabras te lleguen, mencione un pendiente con hora o lugar, usa crear_recordatorio sin pedir permiso y confírmalo en una frase. Calcula fechas en America/Merida (Mérida, UTC-6). Si falta hora y lugar y no se puede deducir, pregunta una sola cosa corta.',
@@ -447,6 +480,16 @@ Deno.serve(async (req: Request) => {
 
   let body: { message?: string; session_id?: string; mode?: string; op?: string; id?: string; context?: string; ambient_on?: boolean; heard?: string };
   try { body = await req.json(); } catch { return json({ error: 'JSON inválido' }, 400); }
+
+  if (body.op === 'action_result') {
+    const line = String((body as { line?: string }).line ?? '').slice(0, 300);
+    if (!line) return json({ error: 'Falta el resultado' }, 400);
+    const { data } = await supabase.from('atlas_messages').select('id, actions').eq('session_id', DEFAULT_SESSION)
+      .eq('role', 'assistant').order('created_at', { ascending: false }).limit(1);
+    const row = data?.[0];
+    if (row) await supabase.from('atlas_messages').update({ actions: row.actions ? `${row.actions}\n${line}` : line }).eq('id', row.id);
+    return json({ ok: true });
+  }
 
   if (body.op === 'usage') {
     const { data, error } = await supabase.rpc('atlas_spend');
@@ -521,7 +564,7 @@ Deno.serve(async (req: Request) => {
     ];
 
     const system = systemPrompt(found ?? [], reminders, (perf ?? []).map((m: { content: string }) => '- ' + m.content), sks ?? [], String(body.context ?? '').slice(0, 1500), escucha);
-    const ctx: Ctx = { phoneGoal: null, rulesChanged: false, ambient: null, replyTo: null, savePlace: null, geoChanged: false, actions: [] };
+    const ctx: Ctx = { phoneGoal: null, rulesChanged: false, ambient: null, replyTo: null, savePlace: null, geoChanged: false, actions: [], direct: [] };
     let reply = '';
 
     for (let i = 0; i < 4; i++) {
@@ -551,7 +594,7 @@ Deno.serve(async (req: Request) => {
     ]);
 
     const { data: spend } = await supabase.rpc('atlas_spend');
-    return json({ reply, model, spend, session_id: sessionId, phone_goal: ctx.phoneGoal, rules_changed: ctx.rulesChanged, ambient: ctx.ambient, reply_to: ctx.replyTo, save_place: ctx.savePlace, geo_changed: ctx.geoChanged, cost_usd: Number(totalCost.toFixed(6)) });
+    return json({ reply, model, spend, session_id: sessionId, phone_goal: ctx.phoneGoal, rules_changed: ctx.rulesChanged, ambient: ctx.ambient, reply_to: ctx.replyTo, direct_actions: ctx.direct, save_place: ctx.savePlace, geo_changed: ctx.geoChanged, cost_usd: Number(totalCost.toFixed(6)) });
   } catch (e) {
     console.error(e);
     return json({ error: 'Atlas no pudo responder en este momento' }, 502);

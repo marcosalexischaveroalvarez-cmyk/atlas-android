@@ -162,11 +162,14 @@ class MainActivity : ComponentActivity() {
         var askAmbient by remember { mutableStateOf(false) }
         val listState = rememberLazyListState()
 
-        val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+        // Notificaciones + calendario, contactos y llamadas (para hacer tareas sin usar la pantalla), en una sola petición.
+        val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
         LaunchedEffect(Unit) {
-            if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            val want = buildList {
+                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                addAll(DirectActions.PERMISSIONS)
+            }.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
+            if (want.isNotEmpty()) permLauncher.launch(want.toTypedArray())
         }
         LaunchedEffect(Unit) {
             if (Prefs.token.isNotBlank()) {

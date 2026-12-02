@@ -87,7 +87,7 @@ object Prefs {
 
 class AtlasError(message: String, val code: Int = 0) : IOException(message)
 
-data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null, val replyTo: Pair<String, String>? = null, val savePlace: Triple<String, String, Int>? = null, val geoChanged: Boolean = false)
+data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null, val replyTo: Pair<String, String>? = null, val savePlace: Triple<String, String, Int>? = null, val geoChanged: Boolean = false, val direct: List<JSONObject> = emptyList())
 data class PhoneAction(
     val tipo: String,
     val id: Int?,
@@ -149,6 +149,7 @@ object Api {
             ambient = j.optString("ambient").takeIf { it == "on" || it == "off" },
             savePlace = j.optJSONObject("save_place")?.let { Triple(it.optString("nombre"), it.optString("tipo", "otro"), it.optInt("radio", 150)) }?.takeIf { it.first.isNotBlank() },
             geoChanged = j.optBoolean("geo_changed", false),
+            direct = j.optJSONArray("direct_actions")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }.orEmpty(),
             replyTo = j.optJSONObject("reply_to")?.let { it.optString("contacto") to it.optString("texto") }?.takeIf { it.second.isNotBlank() },
         )
     }
@@ -238,6 +239,11 @@ object Api {
                 exito = if (a.has("exito")) a.optBoolean("exito") else null,
             ) to j.optString("model").ifBlank { null }
         }
+
+    /** Deja en la conversación lo que pasó con una acción, para que Atlas lo recuerde. */
+    suspend fun actionResult(line: String) = withContext(Dispatchers.IO) {
+        post("atlas-chat", JSONObject().put("op", "action_result").put("line", line.take(300)))
+    }
 
     suspend fun usage() = withContext(Dispatchers.IO) {
         val (_, b) = post("atlas-chat", JSONObject().put("op", "usage"))
