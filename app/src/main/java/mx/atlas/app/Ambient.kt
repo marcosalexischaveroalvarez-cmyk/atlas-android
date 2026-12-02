@@ -56,6 +56,24 @@ class AmbientService : Service() {
     private var waitingSince = 0L
     private var warned = false
     private var btHeld = false
+    private var pausedFor: String? = null
+
+    private fun inSchedule(): Boolean {
+        if (!Prefs.ambientSchedule) return true
+        val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return h in FROM_HOUR until TO_HOUR
+    }
+
+    /** Sin soltar el servicio: deja de oír un rato y vuelve sola (horario o batería baja). */
+    private fun idle(reason: String, text: String, checkMs: Long) {
+        if (pausedFor != reason) {
+            pausedFor = reason
+            flush()
+            if (btHeld) { Headset.release(this); btHeld = false }
+            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
+        }
+        main.postDelayed({ listenLoop() }, checkMs)
+    }
     private var muted = false
     private val unmute = Runnable { setMuted(false) }
 
@@ -98,7 +116,8 @@ class AmbientService : Service() {
         private const val NOTIF_ID = 4242
         private const val FLUSH_MS = 5 * 60_000L
         private const val FLUSH_CHARS = 4000
-        private const val MAX_HOURS = 12
+        const val FROM_HOUR = 7   // 7 a. m.
+        const val TO_HOUR = 24    // 12 de la noche
         val active = MutableStateFlow(false)
         var instance: AmbientService? = null
             private set
@@ -173,9 +192,13 @@ class AmbientService : Service() {
             if (System.currentTimeMillis() - waitingSince < 90_000) { main.postDelayed({ listenLoop() }, 1500); return }
         }
         waitingSince = 0L
+        if (shouldStopForBattery()) { idle("bateria", "En pausa: batería baja. Vuelvo a escuchar al cargar.", 5 * 60_000L); return }
+        if (!inSchedule()) { idle("horario", "En pausa hasta las 7:00 a. m.", 60_000L); return }
+        if (pausedFor != null) {
+            pausedFor = null
+            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification("Escuchando para recordar lo importante"))
+        }
         syncHeadset()
-        if (shouldStopForBattery()) { shutdown("Apagué la escucha para cuidar su batería, señor."); return }
-        if (System.currentTimeMillis() - startedAt > MAX_HOURS * 3600_000L) { shutdown("Llevaba $MAX_HOURS horas escuchando; la apagué."); return }
         if (System.currentTimeMillis() - lastFlush > FLUSH_MS || buffer.length > FLUSH_CHARS) flush()
 
         val onDevice = useOnDevice && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
@@ -306,7 +329,7 @@ class AmbientService : Service() {
         val level = st.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = st.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         val plugged = st.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-        return !plugged && level >= 0 && level * 100 / scale < 20
+        return !plugged && level >= 0 && level * 100 / scale < 15
     }
 
     private fun shutdown(msg: String) {

@@ -80,6 +80,8 @@ class AtlasAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         Speaker.init(this)
+        // La escucha queda encendida hasta que el señor la apague: si el sistema la cerró, reanudarla.
+        if (Prefs.ambientOn && !AmbientService.active.value) runCatching { AmbientService.start(this) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}

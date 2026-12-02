@@ -73,6 +73,10 @@ object Prefs {
     var ambientOn: Boolean
         get() = sp.getBoolean("ambient", false)
         set(v) = sp.edit().putBoolean("ambient", v).apply()
+    /** Escucha solo de 7 a. m. a 12 de la noche (si no, siempre hasta que el señor la apague). */
+    var ambientSchedule: Boolean
+        get() = sp.getBoolean("ambient_schedule", false)
+        set(v) = sp.edit().putBoolean("ambient_schedule", v).apply()
     var curtain: Boolean
         get() = sp.getBoolean("curtain", true)
         set(v) = sp.edit().putBoolean("curtain", v).apply()

@@ -66,6 +66,10 @@ class MainActivity : ComponentActivity() {
         listener = Listener(this)
         if (AtlasState.lines.value.isEmpty()) AtlasState.add(Line(false, saludo()))
         Reminders.schedule(this)
+        // Si la escucha estaba encendida y el sistema la cerró, reanudarla al abrir la app.
+        if (Prefs.ambientOn && !AmbientService.active.value && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            runCatching { AmbientService.start(this) }
+        }
         lifecycleScope.launch { runCatching { Reminders.sync(this@MainActivity) } }
         if (intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND) { pendingAfter = intent.getStringExtra(EXTRA_AFTER).orEmpty(); window.decorView.post { mic() } }
         setContent {
@@ -468,6 +472,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Switch(checked = btOn, onCheckedChange = { btOn = it; Prefs.headsetMic = it })
+            }
+            var schedOn by remember { mutableStateOf(Prefs.ambientSchedule) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Escucha solo de 7 a. m. a 12 de la noche", color = Ink, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (schedOn) "Fuera de ese horario la escucha se pausa sola y vuelve a las 7."
+                        else "La escucha sigue encendida hasta que usted la apague (se pausa si la batería baja de 15 %).",
+                        color = Mute, fontSize = 13.sp,
+                    )
+                }
+                Switch(checked = schedOn, onCheckedChange = { schedOn = it; Prefs.ambientSchedule = it })
             }
             var curtainOn by remember { mutableStateOf(Prefs.curtain) }
             Row(verticalAlignment = Alignment.CenterVertically) {
