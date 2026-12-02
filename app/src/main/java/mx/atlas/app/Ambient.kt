@@ -1,0 +1,224 @@
+package mx.atlas.app
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Modo escucha: con permiso explícito del señor, transcribe en el teléfono lo que oye el micrófono
+ * y cada rato manda solo el texto a Atlas, que guarda en memoria lo importante. No se guarda audio.
+ * Siempre muestra una notificación fija mientras escucha, y se apaga sola con batería baja o al pasar
+ * las horas máximas.
+ */
+class AmbientService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var sr: SpeechRecognizer? = null
+    private val buffer = StringBuilder()
+    private var bufferStart = 0L
+    private var startedAt = 0L
+    private var lastFlush = 0L
+    private var running = false
+    private var held = false
+
+    companion object {
+        const val ACTION_STOP = "mx.atlas.app.AMBIENT_STOP"
+        private const val NOTIF_ID = 4242
+        private const val FLUSH_MS = 10 * 60_000L
+        private const val FLUSH_CHARS = 4000
+        private const val MAX_HOURS = 12
+        val active = MutableStateFlow(false)
+        var instance: AmbientService? = null
+            private set
+
+        fun start(ctx: Context) {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, AmbientService::class.java))
+        }
+
+        fun stop(ctx: Context) {
+            ctx.startService(Intent(ctx, AmbientService::class.java).setAction(ACTION_STOP))
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) { shutdown("Listo, dejé de escuchar."); return START_NOT_STICKY }
+        if (running) return START_STICKY
+        val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notification("Escuchando para recordar lo importante"), type)
+        } catch (e: Exception) {
+            AtlasState.add(Line(false, "No pude encender la escucha: ${e.message}", note = "Modo escucha"))
+            stopSelf(); return START_NOT_STICKY
+        }
+        instance = this
+        running = true
+        active.value = true
+        Prefs.ambientOn = true
+        startedAt = System.currentTimeMillis()
+        lastFlush = startedAt
+        listenLoop()
+        return START_STICKY
+    }
+
+    /** El micrófono principal de la app lo necesita: soltarlo un momento. */
+    fun hold(ms: Long = 20_000) {
+        held = true
+        runCatching { sr?.cancel() }
+        main.postDelayed({ held = false; if (running) listenLoop() }, ms)
+    }
+
+    private fun notification(text: String): Notification {
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, AmbientService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val open = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, AtlasApp.CH_AGENT)
+            .setSmallIcon(R.drawable.ic_stat_atlas)
+            .setContentTitle("Atlas está escuchando")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, "Dejar de escuchar", stop)
+            .build()
+    }
+
+    private fun listenLoop() {
+        if (!running || held) return
+        // No pelear el micrófono con Atlas cuando habla, piensa o usa la pantalla.
+        if (AtlasState.phase.value != Phase.IDLE) { main.postDelayed({ listenLoop() }, 2000); return }
+        if (shouldStopForBattery()) { shutdown("Apagué la escucha para cuidar su batería, señor."); return }
+        if (System.currentTimeMillis() - startedAt > MAX_HOURS * 3600_000L) { shutdown("Llevaba $MAX_HOURS horas escuchando; la apagué."); return }
+        if (System.currentTimeMillis() - lastFlush > FLUSH_MS || buffer.length > FLUSH_CHARS) flush()
+
+        val r = if (Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
+        sr = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onResults(results: Bundle?) {
+                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { append(it) }
+                next(r, 150)
+            }
+            override fun onError(error: Int) {
+                when (error) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> shutdown("Necesito el permiso del micrófono para escuchar.")
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> next(r, 1500)
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> next(r, 5000)
+                    else -> next(r, 250)
+                }
+            }
+        })
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
+        }
+        runCatching { r.startListening(i) }.onFailure { next(r, 3000) }
+    }
+
+    private fun next(r: SpeechRecognizer, delay: Long) {
+        runCatching { r.destroy() }
+        if (sr === r) sr = null
+        if (running) main.postDelayed({ listenLoop() }, delay)
+    }
+
+    private fun append(text: String) {
+        if (buffer.isEmpty()) bufferStart = System.currentTimeMillis()
+        val hora = SimpleDateFormat("HH:mm", Locale("es", "MX")).format(Date())
+        buffer.append('[').append(hora).append("] ").append(text.trim()).append('\n')
+    }
+
+    private fun flush() {
+        lastFlush = System.currentTimeMillis()
+        if (buffer.length < 40) { buffer.clear(); return }
+        val fmt = SimpleDateFormat("d MMM HH:mm", Locale("es", "MX"))
+        val text = buffer.toString()
+        val from = fmt.format(Date(bufferStart))
+        val to = fmt.format(Date())
+        buffer.clear()
+        scope.launch {
+            runCatching { Api.ambient(text, from, to) }
+                .onSuccess { (saved, rem) ->
+                    if (saved + rem > 0) {
+                        getSystemService(NotificationManager::class.java).notify(
+                            NOTIF_ID, notification("Guardé $saved notas${if (rem > 0) " y $rem recordatorios" else ""} de lo último"),
+                        )
+                    }
+                }
+                .onFailure { AtlasState.add(Line(false, "No pude guardar lo escuchado: ${it.message}", note = "Modo escucha")) }
+        }
+    }
+
+    private fun shouldStopForBattery(): Boolean {
+        val st = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
+        val level = st.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = st.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        val plugged = st.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        return !plugged && level >= 0 && level * 100 / scale < 20
+    }
+
+    private fun shutdown(msg: String) {
+        if (running) flush()
+        running = false
+        active.value = false
+        Prefs.ambientOn = false
+        runCatching { sr?.destroy() }
+        sr = null
+        main.removeCallbacksAndMessages(null)
+        AtlasState.add(Line(false, msg, note = "Modo escucha"))
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        instance = null
+        active.value = false
+        main.removeCallbacksAndMessages(null)
+        runCatching { sr?.destroy() }
+        // Dejar que el último envío termine antes de cancelar.
+        main.postDelayed({ scope.cancel() }, 15_000)
+        super.onDestroy()
+    }
+}

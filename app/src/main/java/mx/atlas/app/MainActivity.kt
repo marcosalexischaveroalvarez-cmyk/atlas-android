@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
         Speaker.init(this)
         listener = Listener(this)
         if (AtlasState.lines.value.isEmpty()) AtlasState.add(Line(false, saludo()))
+        Reminders.schedule(this)
+        lifecycleScope.launch { runCatching { Reminders.sync(this@MainActivity) } }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Tq, background = Bg, surface = Panel, onSurface = Ink)) {
                 AtlasScreen(
@@ -99,6 +101,7 @@ class MainActivity : ComponentActivity() {
         }
         if (AtlasState.phase.value == Phase.LISTENING) { listener.stop(); return }
         Speaker.stop()
+        AmbientService.instance?.hold()
         lifecycleScope.launch {
             AtlasState.phase.value = Phase.LISTENING
             val heard = listener.listen { partial.value = it }
@@ -118,6 +121,10 @@ class MainActivity : ComponentActivity() {
                 val r = Api.chat(t)
                 AtlasState.add(Line(false, r.reply, note = r.model?.let { modelName(it) }))
                 if (r.rulesChanged) launch { runCatching { Rules.refresh() } }
+                when (r.ambient) {
+                    "on" -> startAmbient()
+                    "off" -> AmbientService.stop(this@MainActivity)
+                }
                 Speaker.say(this@MainActivity, r.reply)
                 r.phoneGoal?.let { goal ->
                     val svc = AtlasAccessibilityService.instance
@@ -138,9 +145,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun modelName(m: String) = when {
-        m.contains("haiku") -> "Modo rápido"
-        m.contains("opus") -> "Modo profundo"
-        else -> "Modo normal"
+        m.contains("haiku") -> "Claude Haiku 5.5 · rápido"
+        m.contains("opus") -> "Claude Opus 5.5 · profundo"
+        m.contains("sonnet") -> "Claude Sonnet 5.5 · normal"
+        else -> m
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 8 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) AmbientService.start(this)
+    }
+
+    fun startAmbient() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 8); return
+        }
+        AmbientService.start(this)
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -155,6 +176,8 @@ class MainActivity : ComponentActivity() {
         var a11y by remember { mutableStateOf(AtlasAccessibilityService.isEnabled(ctx)) }
         var notifAccess by remember { mutableStateOf(Rules.listenerEnabled(ctx)) }
         var updateUrl by remember { mutableStateOf<String?>(null) }
+        val ambientOn by AmbientService.active.collectAsState()
+        var askAmbient by remember { mutableStateOf(false) }
         val listState = rememberLazyListState()
 
         val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -190,6 +213,9 @@ class MainActivity : ComponentActivity() {
             // Header
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Atlas", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { if (ambientOn) AmbientService.stop(ctx) else askAmbient = true }) {
+                    Icon(Icons.Default.Hearing, if (ambientOn) "Dejar de escuchar" else "Modo escucha", tint = if (ambientOn) Coral else Mute)
+                }
                 IconButton(onClick = { Prefs.muted = !Prefs.muted; if (Prefs.muted) Speaker.stop() }) {
                     Icon(if (Prefs.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Voz", tint = Mute)
                 }
@@ -272,6 +298,24 @@ class MainActivity : ComponentActivity() {
                     ) { Icon(if (busy) Icons.Default.Stop else Icons.Default.Mic, if (busy) "Detener" else "Hablar", Modifier.size(30.dp)) }
                 }
             }
+        }
+
+        if (askAmbient) {
+            AlertDialog(
+                onDismissRequest = { askAmbient = false },
+                containerColor = Panel,
+                title = { Text("Modo escucha", color = Ink) },
+                text = {
+                    Text(
+                        "Atlas transcribe en su celular lo que oye el micrófono y cada 10 minutos guarda en su memoria solo lo importante. " +
+                            "No guarda audio. Verá un aviso fijo mientras escucha y puede apagarlo cuando quiera; se apaga solo con batería baja o a las 12 horas. " +
+                            "Si hay otras personas, conviene que sepan que Atlas está escuchando.",
+                        color = Mute,
+                    )
+                },
+                confirmButton = { TextButton(onClick = { askAmbient = false; startAmbient() }) { Text("Encender") } },
+                dismissButton = { TextButton(onClick = { askAmbient = false }) { Text("Cancelar", color = Mute) } },
+            )
         }
 
         if (showSettings) {
@@ -370,6 +414,16 @@ class MainActivity : ComponentActivity() {
                     Text(v.name.take(5) + " · " + v.tier, color = Mute, fontSize = 12.sp)
                 }
             }
+
+            Text("Modelos que usa Atlas", color = Ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Auto: Claude Haiku 5.5 decide quién contesta (Haiku 5.5 lo sencillo, Sonnet 5.5 lo intermedio, Opus 5.5 lo difícil).\n" +
+                    "Rápido: Haiku 5.5. Profundo: Opus 5.5.\n" +
+                    "Usar la pantalla: Sonnet 5.5, y Opus 5.5 si se atora.\n" +
+                    "Modo escucha: Haiku 5.5 resume lo importante.\n" +
+                    "Debajo de cada respuesta verá qué modelo contestó.",
+                color = Mute, fontSize = 13.sp,
+            )
 
             Text("Avisos importantes", color = Ink, fontWeight = FontWeight.SemiBold)
             Text(

@@ -70,6 +70,9 @@ object Prefs {
     var rulesJson: String
         get() = sp.getString("rules", "[]") ?: "[]"
         set(v) = sp.edit().putString("rules", v).apply()
+    var ambientOn: Boolean
+        get() = sp.getBoolean("ambient", false)
+        set(v) = sp.edit().putBoolean("ambient", v).apply()
     var muted: Boolean
         get() = sp.getBoolean("muted", false)
         set(v) = sp.edit().putBoolean("muted", v).apply()
@@ -77,7 +80,7 @@ object Prefs {
 
 class AtlasError(message: String, val code: Int = 0) : IOException(message)
 
-data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false)
+data class ChatReply(val reply: String, val phoneGoal: String?, val model: String?, val rulesChanged: Boolean = false, val ambient: String? = null)
 data class PhoneAction(
     val tipo: String,
     val id: Int?,
@@ -130,6 +133,7 @@ object Api {
             phoneGoal = j.optString("phone_goal").takeIf { it.isNotBlank() && it != "null" },
             model = j.optString("model").ifBlank { null },
             rulesChanged = j.optBoolean("rules_changed", false),
+            ambient = j.optString("ambient").takeIf { it == "on" || it == "off" },
         )
     }
 
@@ -138,6 +142,27 @@ object Api {
         val (_, b) = post("atlas-update", JSONObject().put("op", "check"), 20_000)
         val j = JSONObject(String(b))
         Triple(j.optInt("version_code", 0), j.optString("notes"), j.optString("url").ifBlank { null })
+    }
+
+    /** Manda lo escuchado para que Atlas guarde lo importante. Devuelve (notas, recordatorios). */
+    suspend fun ambient(text: String, from: String, to: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-sync", JSONObject().put("op", "ambient").put("text", text).put("from", from).put("to", to), 90_000)
+        val j = JSONObject(String(b))
+        j.optInt("saved") to j.optInt("reminders")
+    }
+
+    /** Próximos recordatorios por hora: (id, cuándo ISO, texto). */
+    suspend fun upcomingReminders(): List<Triple<String, String, String>> = withContext(Dispatchers.IO) {
+        val (_, b) = post("atlas-sync", JSONObject().put("op", "reminders"), 20_000)
+        val arr = JSONObject(String(b)).optJSONArray("reminders") ?: JSONArray()
+        (0 until arr.length()).map { arr.getJSONObject(it) }
+            .map { Triple(it.optString("id"), it.optString("remind_at"), it.optString("text")) }
+            .filter { it.first.isNotBlank() && it.second.isNotBlank() }
+    }
+
+    suspend fun markReminder(id: String, status: String) = withContext(Dispatchers.IO) {
+        post("atlas-sync", JSONObject().put("op", "reminder_mark").put("id", id).put("status", status), 20_000)
+        Unit
     }
 
     suspend fun rules(): List<AlertRule> = withContext(Dispatchers.IO) {
