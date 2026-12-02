@@ -141,6 +141,19 @@ const TOOLS = [
     },
   },
   {
+    name: 'pedir_a_muse',
+    description:
+      'Consulta a Muse (modelo de Meta) con búsqueda en internet. Úsalo para información actual o precisa (precios, noticias, horarios, datos de empresas, trámites) y para trabajo de oficio pesado como redactar, resumir o comparar. Devuelve su respuesta con fuentes.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        consulta: { type: 'string', description: 'Pregunta o encargo completo y claro, con el contexto necesario (Muse no ve la conversación).' },
+        buscar_web: { type: 'boolean', description: 'true si necesita información de internet (por defecto true).' },
+      },
+      required: ['consulta'],
+    },
+  },
+  {
     name: 'usar_celular',
     description:
       'Úsalo cuando el señor pida hacer algo EN su celular (abrir una app, buscar un contacto, leer o escribir un mensaje, revisar algo en pantalla). La app de Atlas tomará la pantalla y lo hará paso a paso, pidiendo confirmación antes de enviar, pagar o borrar.',
@@ -267,6 +280,46 @@ type Ctx = { phoneGoal: string | null; rulesChanged: boolean; ambient: 'on' | 'o
 
 const cleanList = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => String(x).toLowerCase().trim().slice(0, 60)).filter(Boolean).slice(0, 10);
 
+const META_KEY = Deno.env.get('META_API_KEY') ?? '';
+const META_MODEL = Deno.env.get('META_MODEL') ?? 'muse-spark-1.1';
+
+/** Muse de Meta por la Responses API (compatible con OpenAI), con búsqueda web y citas. */
+async function askMuse(consulta: string, web: boolean): Promise<string> {
+  if (!META_KEY) return 'Muse no está conectado (falta META_API_KEY en los secretos de Supabase).';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 90_000);
+  try {
+    const res = await fetch('https://api.meta.ai/v1/responses', {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${META_KEY}` },
+      body: JSON.stringify({
+        model: META_MODEL,
+        instructions: 'Responde en español de México, preciso y breve. Si buscaste en internet, termina con las fuentes (título y enlace). Si no estás seguro, dilo.',
+        input: consulta,
+        ...(web ? { tools: [{ type: 'web_search' }] } : {}),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return `Muse no respondió (${res.status}): ${JSON.stringify(data?.error ?? data).slice(0, 300)}`;
+    const u = data?.usage ?? {};
+    const tin = Number(u.input_tokens ?? 0), tout = Number(u.output_tokens ?? 0);
+    supabase.from('atlas_usage').insert({ model: META_MODEL, input_tokens: tin, output_tokens: tout,
+      cost_usd: (tin * 1.25 + tout * 4.25) / 1e6 }).then(() => {}, () => {});
+    let text = typeof data?.output_text === 'string' ? data.output_text : '';
+    if (!text && Array.isArray(data?.output)) {
+      text = data.output.flatMap((o: any) => Array.isArray(o?.content) ? o.content : [])
+        .map((c: any) => c?.text ?? '').filter(Boolean).join('\n');
+    }
+    if (!text) text = data?.choices?.[0]?.message?.content ?? '';
+    return text ? `Muse dice:\n${String(text).slice(0, 6000)}` : 'Muse respondió vacío.';
+  } catch (e) {
+    return `No pude hablar con Muse: ${e instanceof Error ? e.message : e}`;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function runTool(name: string, input: Record<string, unknown>, ctx: Ctx): Promise<string> {
   if (name === 'guardar_recuerdo') {
     const contenido = String(input.contenido ?? '').slice(0, 1000);
@@ -315,6 +368,12 @@ async function runTool(name: string, input: Record<string, unknown>, ctx: Ctx): 
       task: tarea, requested_by: 'atlas-android', status: input.delicada ? 'requiere_confirmacion' : 'pendiente',
     });
     return error ? `Error al crear la tarea: ${error.message}` : 'Tarea dejada en el tablero para Claude.';
+  }
+
+  if (name === 'pedir_a_muse') {
+    const consulta = String(input.consulta ?? '').trim().slice(0, 4000);
+    if (!consulta) return 'Falta la consulta.';
+    return await askMuse(consulta, input.buscar_web !== false);
   }
 
   if (name === 'usar_celular') {
@@ -447,6 +506,9 @@ function systemPrompt(memories: { kind: string; content: string }[], reminders: 
     ...PERSONALIDAD,
     'Los proyectos como Liquidaciones VIP los opera Claude. Cuando el señor pida algo pesado para Claude, usa pedir_a_claude y confirma que quedó en el tablero.',
     'Para alarmas, temporizadores, eventos de calendario, llamadas y navegación usa accion_directa (no toca la pantalla). Usa usar_celular solo cuando no haya otra forma, porque al señor le molesta que uses su pantalla.',
+    META_KEY
+      ? 'INTERNET: para datos actuales o precisos (precios, noticias, horarios, empresas, trámites) y trabajo de oficio pesado usa pedir_a_muse; dale la consulta completa porque no ve la conversación, y cita las fuentes en corto. No inventes datos que podrías buscar.'
+      : 'INTERNET: todavía no puedes buscar en internet; si te piden un dato actual, dilo con honestidad y da lo que sepas aclarando que puede estar desactualizado.',
     'Cuando pida que le avises (o dejes de avisar) de ciertas notificaciones, usa regla_aviso.',
     'Usa guardar_recuerdo solo cuando el señor pida recordar algo o sea un dato estable y útil.',
     'Cuando el señor, o alguien cuyas palabras te lleguen, mencione un pendiente con hora o lugar, usa crear_recordatorio sin pedir permiso y confírmalo en una frase. Calcula fechas en America/Merida (Mérida, UTC-6). Si falta hora y lugar y no se puede deducir, pregunta una sola cosa corta.',
@@ -568,7 +630,7 @@ Deno.serve(async (req: Request) => {
     let reply = '';
 
     for (let i = 0; i < 4; i++) {
-      const r = await callClaude({ model, max_tokens: 4000, system, tools: TOOLS, messages });
+      const r = await callClaude({ model, max_tokens: 4000, system, tools: META_KEY ? TOOLS : TOOLS.filter((t) => t.name !== 'pedir_a_muse'), messages });
       totalCost += await logUsage(model, r.usage);
       const texts = (r.content ?? []).filter((b: { type: string }) => b.type === 'text').map((b: { text: string }) => b.text);
       if (texts.length) reply = texts.join(' ').trim();
